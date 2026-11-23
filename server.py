@@ -137,6 +137,27 @@ def week_key_sort(k):
     return int(y), int(w)
 
 
+# Next L+ (customer 0000007025) is reported in Sales by Account at Next's own retail price INC VAT; every other
+# account is ex VAT. Its £ are divided by LPLUS_VAT_DIV as each upload is read (aggregate_wksales), so the weekly
+# ASP, the channel history and the channel split are all ex VAT. History loaded before this fix is converted once
+# (normalise_channel_history), marked by "lplus_ex_vat" in channel_sales.json so it never runs twice.
+LPLUS_CUSTOMER = "0000007025"
+LPLUS_VAT_DIV = 1.2
+
+
+def normalise_channel_history(hist):
+    """Convert Next L+ £ in the channel history to ex VAT, once. Returns True if anything changed."""
+    if hist.get("lplus_ex_vat"):
+        return False
+    for custs_by_code in (hist.get("weeks") or {}).values():
+        for custs in custs_by_code.values():
+            e = custs.get(LPLUS_CUSTOMER)
+            if e:
+                custs[LPLUS_CUSTOMER] = [e[0], round(float(e[1]) / LPLUS_VAT_DIV, 2)]
+    hist["lplus_ex_vat"] = True
+    return True
+
+
 def rebuild_channel_index(hist, window=CHANNEL_WINDOW):
     """Channel index from the last `window` weeks of history: per product, each customer's
     net units over the window (weight r) and sales £ / units (price p). Customers with no
@@ -2200,11 +2221,13 @@ class Handler(SimpleHTTPRequestHandler):
                 if not code or not isinstance(qty, (int, float)):
                     continue
                 v = float(val) if isinstance(val, (int, float)) else 0.0
+                cust = (str(row[cust_c] or "").strip() if len(row) > cust_c else "") if layout == "account" else ""
+                if cust == LPLUS_CUSTOMER:
+                    v /= LPLUS_VAT_DIV                 # Next L+ is at Next's retail price inc VAT; everything else is ex VAT
                 rec = out.setdefault(code, {"val": 0.0, "qty": 0.0})
                 rec["qty"] += float(qty)
                 rec["val"] += v
                 if layout == "account":
-                    cust = str(row[cust_c] or "").strip() if len(row) > cust_c else ""
                     if cust and name_c is not None and len(row) > name_c and row[name_c]:
                         customers.setdefault(cust, str(row[name_c]).strip())
                     if cust and (qty or v):          # the new layout lists every customer, mostly zeros
@@ -2287,7 +2310,8 @@ class Handler(SimpleHTTPRequestHandler):
             write_atomic(mpath, json.dumps(master))
             idx_rows = None
             if channel:
-                hist = read_json(DATA / CHANNEL_SALES, None) or {"weeks": {}, "customers": {}}
+                hist = read_json(DATA / CHANNEL_SALES, None) or {"weeks": {}, "customers": {}, "lplus_ex_vat": True}
+                normalise_channel_history(hist)          # older history: Next L+ £ to ex VAT (once)
                 hist.setdefault("weeks", {})[f"{year}|{week}"] = {
                     code: {c: [round(float(q), 4), round(float(v), 2)] for c, (q, v) in custs.items()}
                     for code, custs in (channel.get("byCust") or {}).items()}
