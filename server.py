@@ -2152,12 +2152,17 @@ class Handler(SimpleHTTPRequestHandler):
     @staticmethod
     def aggregate_wksales(raw):
         """Read one week's sales → ({code: {"val": £, "qty": units}}, rows, extra).
-        Two layouts, matched by header name:
+        Layouts, matched by header name:
           'weekly'  : Product SKU / Sales TY / Qty TY — the Weekly Sales export.
-          'account' : cmp_product / soh_cusndcode / Sales / Quantity — the Sales by Account
-                      export. Same totals per product, plus each customer's units + £, which
+          'account' : the Sales by Account export, in either of its forms —
+                        (Nov 2026 on) Product SKU / Customer Code / Customer Name /
+                        Sales Value TY / Sales Qty TY (+ budget, LY, GM columns, ignored),
+                        one row per product × customer including zero rows;
+                        (before) cmp_product / soh_cusndcode / [SOH Source Acc Name] /
+                        Sales / Quantity, sales rows only.
+                      Same totals per product, plus each customer's units + £, which
                       `extra` carries ({"layout", "byCust": {code: {cust: [qty, £]}},
-                      "customers": {cust: name}}) for the channel history.
+                      "customers": {cust: name}, "qtyCol"}) for the channel history.
         Units are net (returns/credits included), as the weekly report has them."""
         import io
         import warnings
@@ -2168,16 +2173,22 @@ class Handler(SimpleHTTPRequestHandler):
             wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
             ws = wb.active
             code_c = sales_c = qty_c = cust_c = name_c = hdr = None
-            layout = None
+            layout = qty_col = None
             by_cust, customers = {}, {}
             for i, row in enumerate(ws.iter_rows(values_only=True)):
                 if hdr is None:
                     lower = [str(c or "").strip().lower() for c in row]
                     if "product sku" in lower and "sales ty" in lower and "qty ty" in lower:
-                        hdr, layout = i, "weekly"
+                        hdr, layout, qty_col = i, "weekly", "Qty TY"
                         code_c, sales_c, qty_c = lower.index("product sku"), lower.index("sales ty"), lower.index("qty ty")
-                    elif "cmp_product" in lower and "soh_cusndcode" in lower and "quantity" in lower and "sales" in lower:
-                        hdr, layout = i, "account"
+                    elif ("product sku" in lower and "customer code" in lower
+                          and "sales qty ty" in lower and "sales value ty" in lower):
+                        hdr, layout, qty_col = i, "account", "Sales Qty TY"
+                        code_c, sales_c, qty_c = lower.index("product sku"), lower.index("sales value ty"), lower.index("sales qty ty")
+                        cust_c = lower.index("customer code")
+                        name_c = lower.index("customer name") if "customer name" in lower else None
+                    elif "cmp_product" and "soh_cusndcode" in lower and "quantity" in lower and "sales" in lower:
+                        hdr, layout, qty_col = i, "account", "Quantity"
                         code_c, sales_c, qty_c = lower.index("cmp_product"), lower.index("sales"), lower.index("quantity")
                         cust_c = lower.index("soh_cusndcode")
                         name_c = lower.index("[soh source acc name]") if "[soh source acc name]" in lower else None
@@ -2193,17 +2204,18 @@ class Handler(SimpleHTTPRequestHandler):
                 rec["val"] += v
                 if layout == "account":
                     cust = str(row[cust_c] or "").strip() if len(row) > cust_c else ""
-                    if cust:
+                    if cust and name_c is not None and len(row) > name_c and row[name_c]:
+                        customers.setdefault(cust, str(row[name_c]).strip())
+                    if cust and (qty or v):          # the new layout lists every customer, mostly zeros
                         e = by_cust.setdefault(code, {}).setdefault(cust, [0.0, 0.0])
                         e[0] += float(qty)
                         e[1] += v
-                        if name_c is not None and len(row) > name_c and row[name_c]:
-                            customers.setdefault(cust, str(row[name_c]).strip())
                 n += 1
             if hdr is None:
                 raise ValueError("Couldn't find a weekly sales header — expected 'Product SKU' / 'Sales TY' / 'Qty TY' "
-                                 "(Weekly Sales) or 'cmp_product' / 'soh_cusndcode' / 'Sales' / 'Quantity' (Sales by Account).")
-        return out, n, {"layout": layout, "byCust": by_cust, "customers": customers}
+                                 "(Weekly Sales), or 'Product SKU' / 'Customer Code' / 'Sales Value TY' / 'Sales Qty TY' "
+                                 "or 'cmp_product' / 'soh_cusndcode' / 'Sales' / 'Quantity' (Sales by Account).")
+        return out, n, {"layout": layout, "byCust": by_cust, "customers": customers, "qtyCol": qty_col}
 
     def parse_wksales(self):
         """Parse an uploaded weekly sales export and return per-SKU sales £. Nothing
@@ -2215,7 +2227,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({"ok": False, "error": str(exc)}, 400)
             return
         self.send_json({"ok": True, "sales": sales, "fileRows": count, "layout": extra["layout"],
-                        "byCust": extra["byCust"], "customers": extra["customers"]})
+                        "byCust": extra["byCust"], "customers": extra["customers"], "qtyCol": extra["qtyCol"]})
 
     def apply_wksales(self, qs):
         """Write one week's actual sales units (file's 'Qty TY') into the year's

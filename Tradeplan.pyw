@@ -127,6 +127,59 @@ def on_closing(window):
 
 webview.settings["ALLOW_DOWNLOADS"] = True                  # exports open a "Save as" dialog
 webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+
+# ---- exports: a "Save as" that keeps the file type ----
+# pywebview's own download dialog only offers "All files (*.*)". With Windows hiding known
+# extensions the name shows as "2026 Weekly Stock Levels", and saving an edited name from
+# that filter drops the .xlsx — the file lands as a generic "File". Offer the file's own
+# type instead (Excel workbook / CSV / Zip…), let Windows add the extension, and put it back
+# ourselves if a name still comes back without it.
+FILE_KINDS = {".xlsx": "Excel workbook", ".csv": "CSV file", ".zip": "Compressed (zipped) folder",
+              ".json": "JSON file", ".pdf": "PDF document"}
+
+
+def _install_save_dialog():
+    try:
+        from webview.platforms import edgechromium
+    except Exception:
+        traceback.print_exc()
+        return
+    original = edgechromium.EdgeChrome.on_download_starting
+
+    def on_download_starting(self, sender, args):
+        try:
+            from System.Windows.Forms import DialogResult, SaveFileDialog
+            suggested = str(args.ResultFilePath or "")
+            name = os.path.basename(suggested) or "Tradeplan export"
+            ext = os.path.splitext(name)[1].lower()
+            dlg = SaveFileDialog()
+            dlg.Title = "Save export"
+            folder = os.path.dirname(suggested)
+            if folder:
+                dlg.InitialDirectory = folder                  # the Downloads folder, as WebView2 suggests
+            dlg.RestoreDirectory = True
+            kind = FILE_KINDS.get(ext, f"{ext[1:].upper()} file") if ext else ""
+            dlg.Filter = (f"{kind} (*{ext})|*{ext}|" if ext else "") + "All files (*.*)|*.*"
+            if ext:
+                dlg.DefaultExt = ext[1:]
+            dlg.AddExtension = True
+            dlg.OverwritePrompt = True
+            dlg.FileName = name
+            if dlg.ShowDialog(self.form) == DialogResult.OK:
+                path = str(dlg.FileName)
+                if ext and not path.lower().endswith(ext):
+                    path += ext
+                args.ResultFilePath = path
+            else:
+                args.Cancel = True
+        except Exception:
+            traceback.print_exc()
+            return original(self, sender, args)              # fall back to pywebview's own dialog
+
+    edgechromium.EdgeChrome.on_download_starting = on_download_starting
+
+
+_install_save_dialog()
 # pywebview only allows the browser keys (F5 / Ctrl+R reload, Ctrl+F find, Ctrl +/- zoom) and
 # the right-click Copy/Paste menu in its "debug" mode — so run in it, but keep the developer
 # tools closed (F12 opens them) and the log at its normal level.

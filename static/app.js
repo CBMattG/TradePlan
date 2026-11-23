@@ -4788,7 +4788,7 @@ async function wksalesFileChosen(e) {
     }
     if (!week) week = +M.data_week || SETTINGS.current_week || 1;
     WKSALES_PARSED = { map: j.sales || {}, fileRows: j.fileRows, fname: file.name, week,
-      layout: j.layout || 'weekly', byCust: j.byCust || {}, customers: j.customers || {} };
+      layout: j.layout || 'weekly', byCust: j.byCust || {}, customers: j.customers || {}, qtyCol: j.qtyCol || null };
     status.textContent = '';
     openWksalesDialog();
   } catch (err) { status.textContent = ''; alert('Read error: ' + err.message); }
@@ -4825,7 +4825,7 @@ function openWksalesDialog() {
           + `(${Object.keys(p.customers).length} accounts in the file). The week's sales by customer are also saved to the `
           + `<b>channel history</b>, and every product's channel split is rebuilt from its last 52 weeks.</p>`
         : '')
-    + `<p class="muted-note">Units come straight from the file's <b>${p.layout === 'account' ? 'Quantity' : 'Qty TY'}</b>; each seller's weekly ASP (Sales ÷ Qty) is stamped `
+    + `<p class="muted-note">Units come straight from the file's <b>${esc(p.qtyCol || (p.layout === 'account' ? 'Quantity' : 'Qty TY'))}</b>; each seller's weekly ASP (Sales ÷ Qty) is stamped `
     + `on its ASP chip. Each product's closing stock for the week is chained as <b>previous week's closing + arrivals − sales</b> `
     + `(re-uploading a past week re-chains every later week too). Products not in the file keep their existing sales for the `
     + `chosen week (0 for a new week).</p>`
