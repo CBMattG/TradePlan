@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import socket
 import threading
 import time
 import urllib.request
@@ -2560,8 +2561,22 @@ class Handler(SimpleHTTPRequestHandler):
                         "unparsed": data["unparsedCount"], "truncated": data["truncatedCount"]})
 
 
+class TradeplanServer(ThreadingHTTPServer):
+    """The app's HTTP server, bound to its port exclusively. HTTPServer turns on address reuse, which on
+    Windows lets a second copy bind the same port silently (two servers writing the same data/, requests
+    split between them). Refusing the bind makes a second launch see the port as taken, so Tradeplan.pyw
+    uses the copy already running instead."""
+    allow_reuse_address = False
+    allow_reuse_port = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def main():
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    server = TradeplanServer(("127.0.0.1", PORT), Handler)
     url = f"http://localhost:{PORT}"
     print(f"Tradeplan running at {url}  (Ctrl+C to stop)")
     threading.Timer(0.8, lambda: webbrowser.open(url)).start()

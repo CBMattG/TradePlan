@@ -19,7 +19,6 @@ import threading
 import time
 import traceback
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
@@ -82,7 +81,7 @@ def tradeplan_already_serving():
 
 httpd = None
 try:
-    httpd = ThreadingHTTPServer(("127.0.0.1", server.PORT), server.Handler)
+    httpd = server.TradeplanServer(("127.0.0.1", server.PORT), server.Handler)   # exclusive bind: a busy port raises
     threading.Thread(target=httpd.serve_forever, name="tradeplan-server", daemon=True).start()
     print("server on", URL)
 except OSError:
