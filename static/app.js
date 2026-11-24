@@ -1802,11 +1802,11 @@ function supplierPanelHtml(t, supName) {
   const salesTyCum = cum(t.sales), salesLyCum = ly ? cum(ly.sales) : null;
   const shvExtra = i => ` data-inv="1" data-csty="${salesTyCum[i]}"` + (salesLyCum ? ` data-csly="${salesLyCum[i]}"` : '');
   return [
-    supCard('Sales', fmtGBP(sales), t.sales, '#0b5fff', `peak ${fmtGBP(pSales.v)} · W${pSales.w}`, cur, fmtGBP, salesD, g && g.sales, mkAttrs(t.sales, ly && ly.sales, 'gbp')),
-    supCard('Order FOB', fmtGBP(fob), t.fob, '#16a085', `${fmtU(units)} units to order`, cur, fmtGBP, fobD, g && g.fob, mkAttrs(t.fob, ly && ly.fob, 'gbp')),
-    supCard('Order Units', fmtU(units), t.units, '#8e44ad', orderWks ? `ordered across ${orderWks} week${orderWks > 1 ? 's' : ''}` : 'no orders planned', cur, fmtU, unitsD, g && g.units, mkAttrs(t.units, ly && ly.units, 'u')),
-    supCard('Order CBM', fmt1(cbm), t.cbm, '#e67e22', `≈ ${(cbm / SETTINGS.container_cbm).toFixed(1)} containers`, cur, fmt1, cbmD, g && g.cbm, mkAttrs(t.cbm, ly && ly.cbm, '1')),
-    supCard('Stock Holding', fmtGBP(pShv.v), t.shv, '#c0392b', `peak value · W${pShv.w}`, cur, fmtGBP, shvD, g && g.shv, mkAttrs(t.shv, ly && ly.shv, 'gbp', shvExtra)),
+    supCard('Sales', fmtGBP(sales), t.sales, '#2e5545', `peak ${fmtGBP(pSales.v)} · W${pSales.w}`, cur, fmtGBP, salesD, g && g.sales, mkAttrs(t.sales, ly && ly.sales, 'gbp')),
+    supCard('Order FOB', fmtGBP(fob), t.fob, '#5f9a7d', `${fmtU(units)} units to order`, cur, fmtGBP, fobD, g && g.fob, mkAttrs(t.fob, ly && ly.fob, 'gbp')),
+    supCard('Order Units', fmtU(units), t.units, '#c08a2a', orderWks ? `ordered across ${orderWks} week${orderWks > 1 ? 's' : ''}` : 'no orders planned', cur, fmtU, unitsD, g && g.units, mkAttrs(t.units, ly && ly.units, 'u')),
+    supCard('Order CBM', fmt1(cbm), t.cbm, '#ec835a', `≈ ${(cbm / SETTINGS.container_cbm).toFixed(1)} containers`, cur, fmt1, cbmD, g && g.cbm, mkAttrs(t.cbm, ly && ly.cbm, '1')),
+    supCard('Stock Holding', fmtGBP(pShv.v), t.shv, '#9e2a3a', `peak value · W${pShv.w}`, cur, fmtGBP, shvD, g && g.shv, mkAttrs(t.shv, ly && ly.shv, 'gbp', shvExtra)),
   ].join('');
 }
 function combinedSupAgg(supName) {     // supplier panel reflects committed + proposed
@@ -7383,6 +7383,44 @@ function arrPort(ev) {
   const rec = recFor(viaSku) || recFor(ev.supplier);
   return rec ? String(rec.port || rec.origin || '').trim() : '';
 }
+/* ---- Awaiting Booking sheet: Current Stock = the latest Buying Report reading ----
+   Plan week 1 of a year starts on the Monday on/before 1 January (2026 → 29 Dec 2025,
+   2027 → 28 Dec 2026), so the plan year + week for any date can be found without loading
+   that year. A date in the overlap week belongs to the LATER year's W1 (it is chained). */
+function planWeek1(year) {
+  const d = new Date(Date.UTC(+year, 0, 1));
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d;
+}
+function planYearWeek(iso) {                 // 'YYYY-MM-DD' → { year, week } in a plan year we hold
+  if (!iso) return null;
+  const [y, m, dd] = iso.split('-').map(Number);
+  const t = Date.UTC(y, m - 1, dd);
+  for (const yr of YEARS.slice().sort().reverse()) {
+    const w = Math.floor((t - planWeek1(yr).getTime()) / (7 * 86400000)) + 1;
+    if (w >= 1) return w <= WEEKS ? { year: yr, week: w } : null;
+  }
+  return null;
+}
+// Latest Buying Report stock per product code: the most recent Monday reading banked in the
+// trading year (stock_snap at its newest stock_snap_weeks week). A product the report didn't
+// list has no reading that week → 0. Returns { map: Map code → units, week, date }.
+async function latestBuyingStock() {
+  const today = planYearWeek(arrTodayIso());
+  const yr = today ? today.year : YEAR;
+  let master = M;
+  if (String(yr) !== String(YEAR)) {
+    try { master = (await (await fetch('/api/data?year=' + encodeURIComponent(yr))).json()).master || null; } catch { master = null; }
+  }
+  const weeks = (master && master.stock_snap_weeks) || {};
+  const wk = Math.max(0, ...Object.keys(weeks).map(Number).filter(n => n >= 1 && n <= WEEKS));
+  const map = new Map();
+  if (master && wk) for (const s of master.skus) {
+    const v = (s.stock_snap || [])[wk - 1];
+    map.set(s.code, v == null ? 0 : Math.round(+v || 0));
+  }
+  return { map, week: wk, date: wk ? weeks[String(wk)] : null, year: yr };
+}
 // Export the page (as filtered on screen) to a shareable .xlsx — the client sends
 // its already-joined rows so the workbook always matches what the user is looking at.
 async function exportArrivals() {
@@ -7399,6 +7437,10 @@ async function exportArrivals() {
       avg4: a4 == null ? null : +a4.toFixed(1), avg12: a12 == null ? null : +a12.toFixed(1) };
   };
   const flt = ARR_FILTER.trim();
+  // Awaiting sheet: Current Stock = the latest Buying Report reading (0 if the product wasn't on it)
+  const br = await latestBuyingStock();
+  const awaitLine = l => Object.assign(line(l), {
+    stock: br.week ? (br.map.has(l.code) ? br.map.get(l.code) : 0) : (l.sku ? Math.round(l.sku.stock_now || 0) : 0) });
   const payload = {
     generated: `${arrTodayUk()}${flt ? ` · filtered: "${flt}"` : ''}`,
     lead: arrLead(),
@@ -7412,7 +7454,8 @@ async function exportArrivals() {
       etd: ev.leg.etd || null, etaPort: ev.leg.etaPort || null, deliveryCB: ev.leg.deliveryCB || null,
       lines: ev.lines.map(line) })),
     awaiting: awaiting.map(ev => ({ date: ev.date || null, bookDate: arrBookDate(ev.date) || null, po: ev.po,
-      supplier: ev.supplier, port: arrPort(ev), overdue: ev.overdue, lines: ev.lines.map(line) })),
+      supplier: ev.supplier, port: arrPort(ev), overdue: ev.overdue, lines: ev.lines.map(awaitLine) })),
+    buyingReport: br.week ? `${br.year} W${br.week}${br.date ? ' (' + fmtUpDate(br.date) + ')' : ''}` : '',
   };
   const status = document.getElementById('save-status');
   status.textContent = 'Building arrivals workbook…';

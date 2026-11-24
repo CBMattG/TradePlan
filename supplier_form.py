@@ -1071,7 +1071,9 @@ def export_arrivals(payload):
     lead_note = (f"est. booking = WEBSA due − {ls + lg + li} days "
                  f"({ls} sailing + {lg} factory grace + {li} UK inland)")
     sheet(wb.create_sheet("Awaiting Booking"), "Outstanding POs awaiting a container booking", await_cols, arows,
-          f"POs with outstanding balance but no dated container in the Qlik export · {lead_note}, grouped by booking month.",
+          f"POs with outstanding balance but no dated container in the Qlik export · {lead_note}, grouped by booking month"
+          f" · Current Stock = the latest Buying Report{(' ' + payload['buyingReport']) if payload.get('buyingReport') else ''}"
+          " (0 where the product wasn't on it).",
           months=await_month_totals, months_title="Containers to book per month", band_key=_await_band)
 
     # ---- optional plan-side sheets (the "Include plan orders" toggle) ----
