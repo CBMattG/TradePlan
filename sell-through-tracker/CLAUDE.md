@@ -2,8 +2,8 @@
 
 A separate desktop app that lives inside the Tradeplan repo: sell-through, margin and stock outlook for every Tradeplan
 line, measured by season, with Next L+ sales folded in. It **reads** the Tradeplan's live `../data/` and never writes
-to it. Moved here from `Tradeplan Reports\Christmas Decor Tracker\` on 25 Nov 2026. Share copies still go to that
-reports folder (`...\Christmas Decor Tracker\Shared\`).
+to it. Moved here from `Tradeplan Reports\Christmas Decor Tracker\` on 25 Nov 2026; the old code copy there was
+removed, leaving only `Shared\` and a MOVED note. Share copies still go to that `Shared\` folder.
 
 ## Files
 - `build_tracker.py` + `tracker_template.html` → `Tradeplan Sell-through Tracker.html` (self-contained; the data is
