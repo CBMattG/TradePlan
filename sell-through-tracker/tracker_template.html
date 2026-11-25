@@ -1,0 +1,1804 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tradeplan sell-through tracker</title>
+<style>
+  :root {
+    --surface: #fcfcfb; --card: #ffffff; --line: #e6ebe8; --track: #e3eae6;
+    --ink: #1f2a24; --ink-2: #4b5751; --muted: #7a857f;
+    --pine: #1e3a2f; --pine-2: #2e5545; --mist: #eef3ef; --berry: #9e2a3a;
+    --good: #0ca30c; --great: #0b5e36; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b; --neutral: #a3ada7;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--ink);
+         font: 14px/1.45 "Segoe UI", Calibri, system-ui, -apple-system, sans-serif; }
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 28px 32px 48px; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 10px 24px; }
+  .imp { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 520px; }
+  .btn { border: 1px solid var(--pine-2); background: var(--pine); color: #fff; border-radius: 8px; padding: 7px 14px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .btn:hover { background: var(--pine-2); } .btn:disabled { opacity: .6; cursor: progress; }
+  .btn:focus-visible { outline: 2px solid var(--pine-2); outline-offset: 2px; }
+  .impmsg { font-size: 12px; color: var(--ink-2); text-align: right; line-height: 1.45; }
+  .impmsg:empty { display: none; }
+  /* Next L+ file calendar: which days have a report */
+  .lpcal { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 9px; }
+  .lpcal .ch { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+  .lpcal .ch b { font-size: 12.5px; color: var(--pine); font-weight: 650; }
+  .lpcal .ch span { font-size: 11.5px; color: var(--muted); }
+  .lpcal .ch span.miss { color: #b5651d; font-weight: 600; }
+  .lpcal .cg { display: grid; grid-template-columns: 30px repeat(7, 24px); gap: 3px; align-items: center; }
+  .lpcal .dh { font-size: 10px; color: var(--muted); text-align: center; font-weight: 600; }
+  .lpcal .wk { font-size: 10px; color: var(--muted); font-weight: 600; }
+  .lpcal .d { height: 22px; border-radius: 5px; display: grid; place-items: center; font-size: 10.5px; font-variant-numeric: tabular-nums; cursor: default; position: relative; }
+  .lpcal .d.daily  { background: var(--pine-2); color: #fff; font-weight: 600; }
+  .lpcal .d.weekly { background: #9db8a8; color: #fff; font-weight: 600; }
+  .lpcal .d.miss   { background: #f6dcc0; color: #8a4b12; font-weight: 600; box-shadow: inset 0 0 0 1px #d98e2b; }
+  .lpcal .d.future { background: var(--mist); color: var(--muted); }
+  .lpcal .d.today  { box-shadow: inset 0 0 0 2px var(--ink); }
+  .lpcal .lg { display: flex; flex-wrap: wrap; gap: 3px 10px; margin-top: 7px; font-size: 10.5px; color: var(--ink-2); max-width: 210px; }
+  .lpcal .lg i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  .impmsg .err { color: var(--critical); } .impmsg .ok { color: var(--great); font-weight: 600; }
+  header h1 { margin: 0; font-size: 26px; font-weight: 650; color: var(--pine); letter-spacing: -0.2px; }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+
+  /* filter row */
+  .filters { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 20px 0 18px;
+             padding: 10px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; background: transparent; padding: 6px 12px; font: inherit; font-size: 13px; color: var(--ink-2); cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--pine); color: #fff; }
+  .seg button:focus-visible, .toggle input:focus-visible + span, th button:focus-visible, input[type=search]:focus-visible { outline: 2px solid var(--pine-2); outline-offset: 2px; }
+  .flabel { font-size: 12px; color: var(--muted); margin-right: 6px; }
+  .toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); cursor: pointer; user-select: none; }
+  .toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .toggle span.sw { width: 32px; height: 18px; border-radius: 9px; background: var(--track); position: relative; transition: background .15s; flex: none; }
+  .toggle span.sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: left .15s; }
+  .toggle input:checked + span.sw { background: var(--pine-2); }
+  .toggle input:checked + span.sw::after { left: 16px; }
+  input[type=search] { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; width: 200px; margin-left: auto; }
+
+  /* KPI tiles */
+  .kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+  .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .kpi .lab { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+  .kpi .val { font-size: 28px; font-weight: 650; margin: 4px 0 2px; color: var(--ink); }
+  .kpi .sub { font-size: 12.5px; color: var(--ink-2); }
+  .kpi .buy { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .kpi .buy .jbar { display: flex; gap: 2px; height: 10px; margin-bottom: 6px; }
+  .kpi .buy .jbar span { border-radius: 3px; min-width: 3px; }
+  .buyrow { display: flex; align-items: baseline; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
+  .buyrow span { flex: 1; white-space: nowrap; }
+  .buyrow i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  .buyrow b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .buyrow em { font-style: normal; color: var(--muted); width: 30px; text-align: right; font-size: 11.5px; }
+  .buyrow:nth-of-type(2) span { padding-left: 13px; }
+  .kpi .chips { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; }
+
+  /* panels */
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  .panel h2 { margin: 0 0 2px; font-size: 15px; color: var(--pine); font-weight: 650; }
+  .panel .note { margin: 0 0 12px; font-size: 12px; color: var(--muted); }
+  .hbar { display: grid; grid-template-columns: 210px 1fr 64px; align-items: center; gap: 10px; height: 26px; margin-bottom: 2px; cursor: default; }
+  .hbar .nm { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hbar .bar { height: 14px; background: var(--pine-2); border-radius: 0 4px 4px 0; min-width: 2px; }
+  .hbar .v { font-size: 13px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .panel.wide { grid-column: 1 / -1; }
+  /* sales & margin by channel */
+  .chPanel { margin: 0 0 12px; }
+  .chgrid { display: grid; grid-template-columns: minmax(170px, 1.3fr) minmax(200px, 2.2fr) 64px minmax(120px, 1fr) minmax(120px, 1fr) 76px; column-gap: 14px; align-items: center; }
+  .chgrid > div, .chrow > div { padding: 4px 0; font-size: 13px; font-variant-numeric: tabular-nums; min-width: 0; }
+  .chgrid .hd { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+  .chgrid .r { text-align: right; }
+  .chrow { display: contents; cursor: default; }
+  .chrow:hover > div { background: #f7faf8; }
+  .chrow.tot > div { border-top: 2px solid var(--ink); font-weight: 650; padding-top: 6px; }
+  .chname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chname .small { margin-left: 6px; }
+  .cbar { display: flex; align-items: center; gap: 8px; }
+  .cbar .b { height: 13px; border-radius: 0 4px 4px 0; min-width: 2px; flex: none; }
+  .cbar .v { font-size: 12.5px; white-space: nowrap; }
+  .cbar .v.neg { color: var(--critical); font-weight: 600; }
+  .chsort { display: inline-flex; align-items: center; gap: 8px; }
+  .hbar .bar.negbar { background: var(--critical); } .hbar .bar.lowbar { background: var(--warning); }
+  .hbar .v.neg { color: var(--critical); font-weight: 600; }
+  .hbar:hover .bar { background: var(--pine); }
+  table.mini { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.mini th { text-align: left; font-size: 11.5px; color: var(--muted); font-weight: 600; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  table.mini td { padding: 6px; border-bottom: 1px solid var(--mist); font-variant-numeric: tabular-nums; }
+  table.mini td.r, table.mini th.r { text-align: right; }
+
+  /* this year vs last year */
+  .lyPanel { margin: 12px 0 0; }
+  .lyhead { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 24px; align-items: flex-start; }
+  .lysum { display: flex; gap: 8px; flex-wrap: wrap; }
+  .lysum div { background: var(--mist); border-radius: 8px; padding: 7px 12px; min-width: 150px; }
+  .lysum b { display: block; font-size: 18px; color: var(--ink); font-weight: 650; }
+  .lysum > div > span { font-size: 11.5px; color: var(--muted); }
+  .lysum b span { font-size: 20px; }
+  .lychart { margin: 10px 0 0 74px; }
+  .lytable table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .lytable th, .lytable td { text-align: center; padding: 3px 0; border-bottom: 1px solid var(--mist); white-space: nowrap; overflow: hidden; }
+  .lytable th { color: var(--muted); font-weight: 600; }
+  .lytable th:first-child, .lytable td:first-child { width: 74px; text-align: left; color: var(--ink-2); font-weight: 600; }
+  .lytable td.proj { color: var(--muted); font-style: italic; }
+  .lytable tr.ly td { color: #9a5f14; }
+  .up { color: var(--great) !important; font-weight: 600; } .down { color: var(--berry) !important; font-weight: 600; }
+  .tgrid.lyg { grid-template-columns: repeat(3, 1fr); }
+  .tgrid.lyg .tl { color: #9a5f14; }
+  .tgrid.lyg b { font-size: 15px; }
+
+  .lpPanel { display: grid; grid-template-columns: 1.05fr 1fr 1.15fr; gap: 28px; margin: 0 0 12px; }
+  .lpPanel .h3 { font-size: 13.5px; }
+  .lpstats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .lpstats div { background: var(--mist); border-radius: 8px; padding: 8px 10px; }
+  .lpstats b { display: block; font-size: 18px; color: var(--ink); font-weight: 650; }
+  .lpstats span { font-size: 11.5px; color: var(--muted); }
+  .lpstats div.hero { grid-column: span 3; display: flex; align-items: baseline; gap: 10px; background: #fff; border: 1px solid var(--line); }
+  .lpstats div.hero b { font-size: 26px; }
+  .lpm { color: var(--berry) !important; }
+  select { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; color: var(--ink); background: #fff; max-width: 210px; }
+  select:focus-visible { outline: 2px solid var(--pine-2); outline-offset: 2px; }
+
+  /* section nav + tiles */
+  .secnav { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; position: sticky; top: 0; z-index: 2; background: var(--surface); padding: 8px 0; }
+  .secnav a { font-size: 12.5px; color: var(--ink-2); text-decoration: none; border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 4px 10px; }
+  .secnav a span { color: var(--muted); margin-left: 2px; }
+  .secnav a:hover { border-color: var(--pine-2); color: var(--pine); }
+  .secnav a.empty { opacity: .5; }
+  .sec { margin: 18px 0 8px; scroll-margin-top: 56px; }
+  .sechead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; padding-bottom: 8px; border-bottom: 2px solid var(--pine); margin-bottom: 12px; }
+  .sechead h2 { margin: 0; font-size: 18px; color: var(--pine); font-weight: 650; }
+  .secstats { font-size: 12.5px; color: var(--ink-2); }
+  .secchips { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-left: auto; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--accent); border-radius: 12px; padding: 14px 16px 12px;
+          display: flex; flex-direction: column; gap: 8px; }
+  .tile.dim { opacity: .6; }
+  .ttop { display: flex; gap: 12px; align-items: center; }
+  .timg { width: 96px; height: 96px; border-radius: 10px; background: var(--mist); flex: none; display: grid; place-items: center; overflow: hidden; }
+  .timg img { width: 100%; height: 100%; object-fit: contain; }
+  .tname { font-weight: 650; font-size: 15px; line-height: 1.25; color: var(--ink); }
+  .tchip { margin-top: 6px; }
+  .tpath { font-size: 11px; color: var(--ink-2); margin-top: 1px; }
+  .tmode { display: inline-block; font-size: 10.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; margin-left: 4px; }
+  .sec { content-visibility: auto; contain-intrinsic-size: 1px 900px; }
+  .tmsg { font-size: 13px; color: var(--ink); background: var(--mist); border-radius: 8px; padding: 7px 10px; line-height: 1.35; }
+  .tst { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--ink-2); }
+  .tst .trk { flex: 1; height: 9px; background: var(--track); border-radius: 5px; overflow: hidden; }
+  .tst .fill { height: 100%; background: var(--pine-2); border-radius: 0 5px 5px 0; }
+  .tst b { color: var(--ink); font-size: 14px; }
+  .tgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .tgrid div { background: #fff; padding: 7px 8px; display: flex; flex-direction: column; min-width: 0; }
+  .tgrid .tl { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; font-weight: 600; }
+  .tgrid b { font-size: 17px; color: var(--ink); font-weight: 650; line-height: 1.2; }
+  .tgrid .ts { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tchart { margin-top: 2px; }
+  .tile { gap: 0; }
+  .tile .tmsg { margin-top: 10px; }
+  .tile .tfacts { margin: 10px 0 0; }
+  .tile .tfacts { gap: 5px; } .tile .tfacts div { padding: 6px 7px; min-width: 0; }
+  .tile .tfacts span { display: block; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .tsec { margin: 12px 0 4px; }
+  .tile .wf { font-size: 12.5px; }
+  .tile .wf td { padding: 2px 0; }
+  .tile .tchart svg { max-width: none !important; }
+  .tile .tfoot { margin-top: 8px; display: flex; flex-direction: column; gap: 3px; }
+  /* main table */
+  .tablecard { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+  table.main { width: 100%; border-collapse: collapse; min-width: 1180px; }
+  table.main thead th { position: sticky; top: 0; background: var(--card); z-index: 1; text-align: left; font-size: 11.5px; font-weight: 600;
+                        color: var(--muted); text-transform: uppercase; letter-spacing: .3px; padding: 10px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th button { all: unset; cursor: pointer; }
+  th button .arrow { opacity: .35; margin-left: 3px; }
+  th button.sorted .arrow { opacity: 1; color: var(--pine); }
+  table.main td { padding: 9px 10px; border-bottom: 1px solid var(--mist); vertical-align: middle; }
+  table.main tr:hover td { background: #f7faf8; }
+  td.num { font-variant-numeric: tabular-nums; }
+  .big { font-size: 15px; font-weight: 600; }
+  .small { font-size: 11.5px; color: var(--muted); }
+  td.num .small { white-space: nowrap; }
+  .prod { display: flex; align-items: center; gap: 10px; min-width: 240px; }
+  .thumb { width: 40px; height: 40px; border-radius: 6px; background: var(--mist); object-fit: contain; flex: none; }
+  .pname { font-weight: 600; font-size: 13.5px; }
+  .st { min-width: 150px; }
+  .st .row { display: flex; align-items: center; gap: 8px; }
+  .st .trk { flex: 1; height: 8px; background: var(--track); border-radius: 4px; overflow: hidden; }
+  .st .fill { height: 100%; background: var(--pine-2); border-radius: 0 4px 4px 0; }
+  .st .pct { width: 38px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+  .chip .ic { width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 11px; color: #fff; font-weight: 700; }
+  .chip.warning .ic { color: #0b0b0b; }
+  .muted-row td { opacity: .55; }
+  .flag { color: var(--berry); font-size: 11.5px; font-weight: 600; }
+  svg.spark { display: block; }
+
+  /* tooltip */
+  #tip { position: fixed; pointer-events: none; z-index: 10; background: #fff; border: 1px solid var(--line); border-radius: 10px;
+         box-shadow: 0 8px 24px rgba(20,40,30,.14); padding: 12px 14px; font-size: 12.5px; width: 330px; display: none; }
+  #tip .th { display: flex; gap: 10px; align-items: center; }
+  #tip .th img { width: 56px; height: 56px; object-fit: contain; border-radius: 8px; background: var(--mist); flex: none; }
+  #tip .tn { font-weight: 650; font-size: 14px; color: var(--ink); line-height: 1.25; }
+  .tfacts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0 4px; }
+  .tfacts div { background: var(--mist); border-radius: 8px; padding: 6px 8px; }
+  .tfacts b { display: block; font-size: 16px; color: var(--ink); }
+  .tfacts span { font-size: 11px; color: var(--muted); }
+  .wf { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .wf td { padding: 1px 0; } .wf td.r { text-align: right; font-variant-numeric: tabular-nums; }
+  .wf tr.sub td { border-top: 1px solid var(--line); font-weight: 600; }
+  .wf tr.nmr td { border-top: 2px solid var(--ink); font-weight: 700; }
+  .neg { color: var(--critical); }
+  .tfacts b.neg { color: var(--critical); }
+  .wf td { vertical-align: baseline; } .wf td.r.x { width: 44px; color: var(--muted); font-size: 11px; }
+  .wf td .small { font-size: 11px; }
+  .wf.ly td.r.x { width: 52px; font-size: 12px; }
+  .tsec { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; margin: 10px 0 4px; }
+  .jbar { display: flex; gap: 2px; height: 12px; }
+  .jbar span { border-radius: 3px; min-width: 3px; }
+  .jleg { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; font-size: 11.5px; color: var(--ink-2); }
+  .jleg i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  footer { margin-top: 16px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+  footer b { color: var(--ink-2); }
+  @media print {
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { background: #fff; }
+    .wrap { max-width: none; padding: 0; }
+    .filters, #tip, .imp { display: none !important; }
+    .secnav { position: static; }
+    .sec { content-visibility: visible; }
+    .panel, .kpi, .tile, .sechead, .lyPanel { break-inside: avoid; }
+    .sechead { break-after: avoid; }
+    .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  @media (max-width: 1100px) { .kpis { grid-template-columns: repeat(3, 1fr); } .panels { grid-template-columns: 1fr; } }
+
+  /* ===== TOP-OF-PAGE REFRESH: compact header, one-row sticky filters, visual KPIs, 3-up panels ===== */
+  .wrap { max-width: 1680px; padding: 16px 24px 40px; }
+  header { align-items: center; flex-wrap: nowrap; }
+  header h1 { font-size: 22px; }
+  header p { font-size: 12.5px; margin-top: 2px; }
+  .imp { flex-direction: row; align-items: center; gap: 12px; max-width: none; flex: none; }
+  .impmsg { max-width: 360px; }
+  .lpcal { display: flex; align-items: center; gap: 12px; padding: 6px 10px; }
+  .lpcal .ch { flex-direction: column; align-items: flex-start; gap: 1px; margin: 0; }
+  .lpcal .cg { grid-template-columns: 26px repeat(7, 19px); gap: 2px; }
+  .lpcal .d { height: 17px; border-radius: 4px; font-size: 9.5px; }
+  .lpcal .dh { font-size: 9px; }
+  .lpcal .wk { font-size: 9px; }
+
+  .filters { position: sticky; top: 0; z-index: 6; margin: 12px 0 12px; padding: 7px 10px; gap: 6px 8px; flex-wrap: wrap;
+             box-shadow: 0 6px 14px -12px rgba(20,40,30,.5); }
+  .filters .flabel { display: none; }
+  .filters select { padding: 5px 6px; font-size: 12.5px; max-width: 148px; }
+  .filters #fBuyer { max-width: 110px; } .filters #fBy, .filters #fSort { max-width: 172px; }
+  .filters input[type=search] { order: -1; margin-left: 0; width: 160px; padding: 5px 9px; font-size: 12.5px; }
+  .filters .fsep { width: 1px; align-self: stretch; background: var(--line); margin: 2px 2px; }
+  .filters .toggle { font-size: 12.5px; gap: 6px; }
+  .filters .toggle span.sw { width: 28px; height: 16px; }
+  .filters .toggle span.sw::after { width: 12px; height: 12px; }
+  .filters .toggle input:checked + span.sw::after { left: 14px; }
+  .filters .ftog { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+  .filters select.set { border-color: var(--pine-2); background: #eef5f0; color: var(--pine); font-weight: 600; }
+  /* outlook multi-select */
+  .msel { position: relative; }
+  .mselbtn { border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 5px 26px 5px 8px; font: inherit; font-size: 12.5px; color: var(--ink);
+             cursor: pointer; max-width: 190px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; position: relative; }
+  .mselbtn::after { content: "▾"; position: absolute; right: 8px; top: 50%; transform: translateY(-52%); font-size: 11px; color: var(--ink-2); }
+  .mselbtn.set { border-color: var(--pine-2); background: #eef5f0; color: var(--pine); font-weight: 600; }
+  .mselpop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; background: #fff; border: 1px solid var(--line); border-radius: 12px;
+             box-shadow: 0 12px 32px rgba(20,40,30,.18); padding: 12px 14px; width: 640px; }
+  .mselpop[hidden] { display: none; }
+  /* supplier: type to search, tick one or more */
+  .scombo { position: relative; }
+  .scombo input.sq { border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 5px 26px 5px 8px; font: inherit; font-size: 12.5px;
+                     color: var(--ink); width: 180px; }
+  .scombo input.sq::placeholder { color: var(--ink); }
+  .scombo.set input.sq { border-color: var(--pine-2); background: #eef5f0; }
+  .scombo.set input.sq::placeholder { color: var(--pine); font-weight: 600; }
+  .scombo::after { content: "▾"; position: absolute; right: 8px; top: 50%; transform: translateY(-52%); font-size: 11px; color: var(--ink-2); pointer-events: none; }
+  .spop { width: 420px; padding: 10px 12px; }
+  .spop .schips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+  .spop .schips:empty { display: none; }
+  .spop .schip { display: inline-flex; align-items: center; gap: 4px; background: #eef5f0; border: 1px solid #cfe0d6; color: var(--pine); border-radius: 999px;
+                 padding: 2px 4px 2px 9px; font-size: 11.5px; font-weight: 600; max-width: 100%; }
+  .spop .schip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .spop .schip button { border: 0; background: none; color: var(--pine); cursor: pointer; font-size: 12px; padding: 0 4px; line-height: 1; }
+  .spop .sbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); margin-bottom: 6px; }
+  .spop .sbar button { border: 1px solid var(--line); background: var(--mist); border-radius: 999px; padding: 2px 10px; font: inherit; font-size: 11.5px; color: var(--ink); cursor: pointer; }
+  .spop .sbar button:hover { border-color: var(--pine-2); }
+  .spop .slist { max-height: 300px; overflow-y: auto; scrollbar-width: thin; }
+  .spop .slist label { display: flex; align-items: center; gap: 7px; font-size: 12.5px; padding: 4px 5px; border-radius: 6px; cursor: pointer; color: var(--ink); }
+  .spop .slist label:hover, .spop .slist label.hi { background: var(--mist); }
+  .spop .slist label.zero { color: var(--muted); }
+  .spop .slist input { accent-color: var(--pine-2); margin: 0; flex: none; }
+  .spop .slist mark { background: #fde9c8; color: inherit; border-radius: 2px; }
+  .spop .slist em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .spop .snone { color: var(--muted); font-size: 12.5px; padding: 10px 4px; }
+  .mselquick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; font-size: 11.5px; color: var(--muted); }
+  .mselquick button { border: 1px solid var(--line); background: var(--mist); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; color: var(--ink); cursor: pointer; }
+  .mselquick button:hover { border-color: var(--pine-2); }
+  .mselcols { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px 14px; }
+  .mselcols h4 { margin: 0 0 4px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+  .mselcols label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 3px 4px; border-radius: 6px; cursor: pointer; color: var(--ink); }
+  .mselcols label:hover { background: var(--mist); }
+  .mselcols label.zero { color: var(--muted); }
+  .mselcols input { accent-color: var(--pine-2); margin: 0; }
+  .mselcols .ic { width: 16px; height: 16px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 10px; color: #fff; font-weight: 700; flex: none; }
+  .mselcols em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .mselfoot { display: flex; justify-content: space-between; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); }
+  .mselfoot button { border: 0; background: none; font: inherit; font-size: 12px; color: var(--berry); font-weight: 600; cursor: pointer; padding: 0; }
+  .freset { border: 0; background: none; color: var(--berry); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 4px 6px; }
+  .freset[hidden] { display: none; }
+  .secnav { top: var(--fh, 0px); }
+  .sec { scroll-margin-top: calc(var(--fh, 0px) + 56px); }
+
+  /* KPI tiles: one headline + a visual each */
+  .kpis { gap: 10px; }
+  .kpi { padding: 12px 14px 12px; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+  .kpi .lab { font-size: 11px; letter-spacing: .5px; }
+  .kpi .val { font-size: 25px; margin: 0; line-height: 1.1; white-space: nowrap; }
+  .kpi .val small { font-size: 12.5px; color: var(--muted); font-weight: 600; margin-left: 2px; }
+  .kpi .val .v2 { margin-left: 8px; }
+  .kpi .sub { font-size: 12px; color: var(--ink-2); line-height: 1.35; }
+  .kbar { display: flex; gap: 2px; height: 9px; border-radius: 5px; overflow: hidden; background: var(--track); }
+  .kbar span { min-width: 2px; }
+  .kleg { display: grid; grid-template-columns: 9px 1fr auto auto; gap: 2px 7px; align-items: center; font-size: 11.5px; color: var(--ink-2); }
+  .kleg i { width: 9px; height: 9px; border-radius: 2px; }
+  .kleg b { color: var(--ink); font-variant-numeric: tabular-nums; text-align: right; }
+  .kleg em { font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; min-width: 30px; }
+  .kfoot { font-size: 11.5px; color: var(--muted); margin-top: auto; }
+  .kduo { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .kduo div { background: var(--mist); border-radius: 7px; padding: 5px 8px; }
+  .kduo b { display: block; font-size: 15px; color: var(--ink); }
+  .kduo span { font-size: 11px; color: var(--muted); }
+  .kpace { position: relative; height: 12px; border-radius: 6px; background: var(--track); margin-top: 4px; }
+  .kpace > span { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px; }
+  .kpace > i { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); border-radius: 1px; }
+  .kpace > em { position: absolute; top: -17px; transform: translateX(-50%); font-size: 10px; font-style: normal; color: var(--ink-2); white-space: nowrap; }
+  .kmr { display: grid; grid-template-columns: 36px 1fr 36px; gap: 8px; align-items: center; font-size: 11.5px; color: var(--ink-2); }
+  .kmr b { text-align: right; color: var(--ink); }
+  .kmr .kbar { background: var(--mist); }
+  .kol { display: grid; grid-template-columns: 66px 1fr 28px; gap: 8px; align-items: center; font-size: 11.5px; color: var(--ink-2); }
+  .kol b { text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .kseg { display: flex; gap: 2px; height: 18px; border-radius: 5px; overflow: hidden; }
+  .kseg button { border: 0; padding: 0; min-width: 4px; color: #fff; font: inherit; font-size: 10.5px; font-weight: 700; cursor: pointer; }
+  .kseg button.dk { color: #1b1b1b; }
+  .kseg button:hover, .kseg button.on { box-shadow: inset 0 0 0 2px var(--ink); }
+  .kseg button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+
+  /* this year vs last year table: tighter so ~40 weeks fit */
+  .lyPanel { padding: 14px 16px; }
+  .lytable table { font-size: 10.5px; }
+  .lytable th.ny { border-left: 1px solid var(--muted); }
+  .lytable td.vs { font-weight: 600; }
+
+  /* three panels side by side */
+  .panels { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
+  .panel { padding: 14px 16px; }
+  .panel.wide { grid-column: auto; }
+  .panel .note { margin-bottom: 10px; }
+  .hbar { grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) 50px; gap: 8px; height: 24px; }
+  .hbar .nm { font-size: 12.5px; }
+  .hbar .v { font-size: 12.5px; text-align: right; }
+  .hbar:hover .bar { filter: brightness(.85); }
+  .hbar .bar.mode-clear { background: var(--berry); } .hbar .bar.mode-summer { background: #d98e2b; } .hbar .bar.mode-cover { background: var(--pine-2); }
+  .pc { font-size: 10.5px; font-weight: 700; color: var(--muted); letter-spacing: .2px; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .pkey { display: inline-flex; gap: 10px; margin-left: 4px; }
+  .pkey i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 3px; }
+  table.mini.fixed { table-layout: fixed; font-size: 12.5px; }
+  table.mini.fixed td { padding: 4px 6px; height: 24px; }
+  table.mini.fixed td.nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  tr.hrow { cursor: default; } tr.hrow:hover td { background: #f7faf8; }
+  .when { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #fff; }
+  .when.now { background: var(--critical); } .when.soon { background: var(--serious); } .when.cover { background: var(--warning); color: #1b1b1b; }
+
+  /* channels: tighter rows, top N with a show-all switch */
+  .chgrid > div, .chrow > div { padding: 2px 0; }
+  .chmore { margin-top: 8px; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 4px 12px; font: inherit; font-size: 12px; color: var(--pine); cursor: pointer; }
+  .chmore:hover { border-color: var(--pine-2); }
+
+  /* Next L+ panel */
+  .lpPanel { gap: 22px; padding: 14px 16px; }
+  @media (max-width: 1350px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .panels { grid-template-columns: 1fr 1fr; } }
+  @media print { .filters { position: static; box-shadow: none; } .freset { display: none; } }
+
+  /* weekly chart: scrolls sideways (fixed width per week), row labels stay put */
+  .lyscroll { overflow-x: auto; margin-top: 10px; scrollbar-width: none; cursor: ew-resize; }
+  .lyscroll::-webkit-scrollbar { display: none; }
+  /* end-of-chart flash: an amber glow on the edge you've scrolled into */
+  .lywrap { position: relative; margin-top: 10px; }
+  .lywrap .lyscroll { margin-top: 0; }
+  .lyedge { position: absolute; top: 0; bottom: 0; width: 44px; pointer-events: none; opacity: 0; z-index: 3; border-radius: 6px; }
+  .lyedge.l { left: 0; background: linear-gradient(to right, rgba(217,142,43,.55), rgba(217,142,43,0)); box-shadow: inset 3px 0 0 #d98e2b; }
+  .lyedge.r { right: 0; background: linear-gradient(to left, rgba(217,142,43,.55), rgba(217,142,43,0)); box-shadow: inset -3px 0 0 #d98e2b; }
+  .lyedge.flash { animation: lyflash .7s ease-out; }
+  @keyframes lyflash { 0% { opacity: 0; } 15% { opacity: 1; } 100% { opacity: 0; } }
+  .lyscroll .lychart { margin: 0; }
+  .lyscroll .lytable table { width: auto; }
+  .lyscroll .lytable th:first-child, .lyscroll .lytable td:first-child { position: sticky; left: 0; background: var(--card); z-index: 1; box-shadow: 1px 0 0 var(--line); }
+  .lytable td.lyp { font-style: italic; opacity: .75; }
+  .lyhint { font-size: 11.5px; color: var(--muted); display: flex; gap: 10px; align-items: center; margin-top: 4px; }
+  .lyhint button { white-space: nowrap; flex: none; border: 1px solid var(--line); background: #fff; border-radius: 7px; padding: 2px 9px; font: inherit; font-size: 11.5px; color: var(--pine); cursor: pointer; }
+
+  /* compact tiles: headline only, more tiles per row; hover a tile for its full details */
+  .tile .tfacts span span { display: inline; }
+  .tile .tfacts span.ls { display: none; } body.compact .tile .tfacts span.lf { display: none; } body.compact .tile .tfacts span.ls { display: inline; }
+  .tcmp { display: none; font-size: 11.5px; color: var(--ink-2); margin-top: 7px; }
+  body.compact .tdet > :not(.tkeep) { display: none; }      /* compact keeps the stock bar and the weekly chart */
+  body.compact .tile .tsec { margin: 8px 0 3px; font-size: 10px; }
+  body.compact .tile .jleg { font-size: 10.5px; gap: 2px 8px; }
+  body.compact .tcmp { display: block; }
+  body.compact .tiles { grid-template-columns: repeat(auto-fill, minmax(245px, 1fr)); gap: 10px; }
+  body.compact .tile { padding: 10px 12px 10px; }
+  body.compact .timg { width: 58px; height: 58px; border-radius: 8px; }
+  body.compact .ttop { gap: 10px; }
+  body.compact .tname { font-size: 13.5px; }
+  body.compact .tpath { display: none; }
+  body.compact .tchip { margin-top: 3px; }
+  body.compact .tile .tmsg { font-size: 11.5px; padding: 5px 8px; margin-top: 8px; }
+  body.compact .tile .tfacts { margin-top: 7px; gap: 4px; }
+  body.compact .tile .tfacts div { padding: 4px 6px; }
+  body.compact .tile .tfacts b { font-size: 14px; }
+  body.compact .tile .tfacts span { font-size: 10px; }
+  body.compact .tile { cursor: default; }
+  .filters #fBy, .filters #fSort { max-width: 140px; }
+  .filters select { max-width: 134px; } .filters input[type=search] { width: 138px; } .filters .ftog { gap: 8px; }
+
+  /* RRP vs the last 4 weeks' average selling price */
+  .tprice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-top: 8px; padding: 6px 9px; border: 1px dashed var(--line); border-radius: 8px; font-size: 12px; color: var(--ink-2); cursor: help; }
+  .tprice b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .tprice .disc { margin-left: auto; font-weight: 700; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; }
+  .tprice .disc.off { background: #fbe3e3; color: var(--berry); } .tprice .disc.full { background: #e3f1e7; color: var(--great); } .tprice .disc.na { background: var(--mist); color: var(--muted); font-weight: 600; }
+  body.compact .tprice { padding: 4px 7px; font-size: 11px; margin-top: 6px; gap: 1px 7px; }
+  .wf.pr td:nth-child(2) { width: 42px; } .wf.pr td.dv { width: 46px; text-align: right; font-weight: 600; }
+
+  /* tile: price row (top) and outlook message (under the figures) - one line each, never wrapping */
+  .tile .tprice { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; gap: 0 8px; margin-top: 10px; padding: 7px 10px;
+                  border: 0; background: #f2f6f3; box-shadow: inset 0 0 0 1px #dfe8e2; border-radius: 9px; font-size: 12.5px; }
+  .tile .tprice b { font-size: 14px; font-weight: 700; }
+  .tile .tprice > span:not(.disc) { color: var(--muted); }
+  .tile .tprice .disc { flex: none; font-size: 12px; padding: 2px 9px; }
+  .tile .tmsg { margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; font-weight: 600;
+                background: color-mix(in srgb, var(--accent) 10%, #fff); border-left: 4px solid var(--accent); border-radius: 6px; padding: 6px 10px; }
+  body.compact .tile .tprice { margin-top: 8px; padding: 5px 8px; font-size: 11px; gap: 0 6px; }
+  body.compact .tile .tprice b { font-size: 12.5px; }
+  body.compact .tile .tprice .disc { font-size: 11px; padding: 1px 7px; }
+  body.compact .tile .tmsg { font-size: 11.5px; padding: 5px 8px; margin-top: 7px; }
+  .tile .tmsg .ms { display: none; } body.compact .tile .tmsg .ml { display: none; } body.compact .tile .tmsg .ms { display: inline; }
+
+  /* product details column: shows the product under the mouse; click a tile to pin it there */
+  .tilewrap { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+  .detail { position: sticky; top: calc(var(--fh, 0px) + var(--nh, 44px) + 12px); margin-top: 18px; max-height: calc(100vh - var(--fh, 0px) - var(--nh, 44px) - 24px); overflow-y: auto;
+            background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 14px; font-size: 12.5px;
+            box-shadow: 0 8px 24px rgba(20,40,30,.08); scrollbar-width: thin; }
+  .detail.pinned { border-color: var(--pine-2); box-shadow: 0 0 0 2px var(--pine-2), 0 8px 24px rgba(20,40,30,.12); }
+  .detail .th { display: flex; gap: 10px; align-items: center; }
+  .detail .th img { width: 72px; height: 72px; object-fit: contain; border-radius: 8px; background: var(--mist); flex: none; }
+  .detail .tn { font-weight: 650; font-size: 15px; color: var(--ink); line-height: 1.25; }
+  .dhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: -2px 0 10px; padding-bottom: 8px; border-bottom: 1px solid var(--line);
+           font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+  .dhead.on { color: var(--pine); }
+  .dhead button { white-space: nowrap; flex: none; border: 1px solid var(--line); background: #fff; border-radius: 7px; padding: 2px 9px; font: inherit; font-size: 11.5px; text-transform: none; letter-spacing: 0; color: var(--berry); cursor: pointer; }
+  .dempty { color: var(--muted); font-size: 13px; padding: 30px 6px; text-align: center; line-height: 1.6; }
+  .tile { cursor: pointer; }
+  .tile:hover { box-shadow: 0 4px 16px rgba(20,40,30,.10); }
+  .tile.showing { box-shadow: 0 0 0 2px #cfe0d6; }
+  .tile.pinned { box-shadow: 0 0 0 3px var(--pine-2); }
+  /* pinned card flips over to a weekly chart (sales, forecast, stock, containers), like the Tradeplan */
+  .dhead .dbtns { display: flex; gap: 6px; }
+  .dhead button.flipb { color: var(--pine); }
+  .detail.turning { pointer-events: none; }
+  .fc-head { margin-bottom: 8px; }
+  .fc-head .tn { font-size: 14px; }
+  .fc-rng { display: flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin: 8px 0 4px; }
+  .fc-rng button { flex: 1; border: 0; border-left: 1px solid var(--line); background: #fff; padding: 4px 0; font: inherit; font-size: 12px; color: var(--ink-2); cursor: pointer; }
+  .fc-rng button:first-child { border-left: 0; }
+  .fc-rng button:hover { background: var(--mist); }
+  .fc-rng button.on { background: var(--pine); color: #fff; }
+  svg.fchart { width: 100%; height: auto; display: block; overflow: visible; }
+  svg.fchart text { font-size: 10px; fill: var(--muted); font-family: inherit; }
+  svg.fchart .ax0 { stroke: #c9d3cd; }
+  svg.fchart .val { fill: var(--pine); font-weight: 650; font-size: 10px; }
+  svg.fchart .xl { fill: var(--ink-2); }
+  svg.fchart .xd { font-size: 9px; }
+  svg.fchart .d-fc { fill: #fff; stroke: #d98e2b; stroke-width: 1.5; }
+  svg.fchart .d-st { fill: #4a78b0; }
+  svg.fchart .d-st.proj { fill: #fff; stroke: #4a78b0; stroke-width: 1.5; }
+  svg.fchart .ax { stroke: var(--line); }
+  svg.fchart .fut { fill: #f4f7f5; }
+  svg.fchart .now { stroke: var(--ink-2); stroke-dasharray: 2 2; }
+  svg.fchart .b-tp { fill: var(--pine-2); }
+  svg.fchart .b-lp { fill: #8fbfa8; }
+  svg.fchart .l-fc { fill: none; stroke: #d98e2b; stroke-width: 2.2; stroke-dasharray: 5 3; }
+  svg.fchart .l-st { fill: none; stroke: #4a78b0; stroke-width: 2.4; }
+  svg.fchart .l-st.proj { stroke-dasharray: 3 2.5; }
+  svg.fchart .a-st { fill: rgba(74,120,176,.10); }
+  svg.fchart .ctn line { stroke: #9e6a1a; stroke-dasharray: 1.5 2; }
+  svg.fchart .ctn rect { fill: #fff4e2; stroke: #d98e2b; }
+  svg.fchart .ctn text { fill: #8a5a12; font-weight: 700; font-size: 9px; }
+  svg.fchart .hit { fill: transparent; }
+  svg.fchart .hit.on { fill: rgba(30,58,47,.09); stroke: rgba(30,58,47,.25); }
+  .fc-leg { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--ink-2); margin: 4px 0 6px; }
+  .fc-leg i { display: inline-block; width: 12px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: 0; }
+  .fc-leg i.ln { height: 0; border-top: 2px solid; border-radius: 0; vertical-align: 3px; }
+  .fc-read { background: var(--mist); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; color: var(--ink); min-height: 34px; line-height: 1.45; }
+  .fc-read b { color: var(--pine); }
+  .fc-list { margin-top: 8px; font-size: 12px; }
+  .fc-list .row { display: flex; gap: 8px; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--line); }
+  .fc-list .row:first-child { border-top: 0; }
+  .fc-list .wk { flex: none; min-width: 74px; font-weight: 650; color: var(--pine); }
+  .fc-list .q { flex: none; margin-left: auto; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .fc-list .s { color: var(--muted); font-size: 11px; }
+  .fc-out { margin-top: 8px; padding: 6px 9px; border-radius: 8px; font-size: 12px; }
+  .fc-out.bad { background: #fdecec; color: #8f2424; }
+  .fc-out.ok { background: #eaf5ee; color: var(--great); }
+  @media (max-width: 1100px) { .tilewrap { grid-template-columns: 1fr; } .detail { display: none; } }
+  @media print { .tilewrap { grid-template-columns: 1fr; } .detail { display: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div><h1>Tradeplan sell-through tracker</h1>
+    <p id="subtitle"></p></div>
+    <div class="imp" id="imp">
+      <button type="button" class="btn" id="lpImport" title="Add Next's L+ weekly stock or daily sales reports, then rebuild">Import Next L+ files</button>
+      <input type="file" id="lpFile" accept=".xlsx,.csv" multiple hidden>
+      <div class="impmsg" id="impMsg"></div>
+      <div class="lpcal" id="lpCal" aria-label="Next L+ reports imported, by day"></div>
+    </div>
+  </header>
+
+  <div class="filters" id="filters" role="toolbar" aria-label="Filters">
+    <input type="search" id="fQ" placeholder="🔍 Code or name" aria-label="Search product code or name">
+    <select id="fGroup" aria-label="Product group" title="Product group"></select>
+    <select id="fCat" aria-label="Product category" title="Product category"></select>
+    <select id="fBuyer" aria-label="Buyer" title="Buyer"></select>
+    <div class="scombo" id="fSuppBox">
+      <input type="text" class="sq" id="fSupp" placeholder="All suppliers" autocomplete="off" spellcheck="false" role="combobox"
+             aria-label="Supplier - type to search, tick one or more" aria-expanded="false" aria-controls="fSuppPop" title="Supplier - type to search, tick one or more">
+      <div class="mselpop spop" id="fSuppPop" role="dialog" aria-label="Supplier filter" hidden></div>
+    </div>
+    <select id="fSeason" aria-label="Season" title="Season"></select>
+    <div class="msel">
+      <button type="button" class="mselbtn" id="fStatus" aria-haspopup="true" aria-expanded="false" title="Outlook - pick one or more">All outlooks</button>
+      <div class="mselpop" id="fStatusPop" role="dialog" aria-label="Outlook filter" hidden></div>
+    </div>
+    <button type="button" class="freset" id="fReset" hidden title="Clear all filters and the search">✕ Clear</button>
+    <span class="fsep" aria-hidden="true"></span>
+    <select id="fBy" aria-label="Group tiles by" title="Group the product tiles by"></select>
+    <select id="fSort" aria-label="Sort tiles" title="Sort the product tiles by"></select>
+    <span class="ftog">
+      <label class="toggle" title="Include Next L+ sales (not in the Tradeplan yet)"><input type="checkbox" id="fLp" checked><span class="sw"></span>L+ sales</label>
+      <label class="toggle" title="Show not-live and removed lines that hold no stock"><input type="checkbox" id="fNl"><span class="sw"></span>Not-live</label>
+      <label class="toggle" title="Compact tiles: headline figures only, more tiles on screen. Hover a tile for its full details."><input type="checkbox" id="fCompact"><span class="sw"></span>Compact</label>
+    </span>
+  </div>
+
+  <section class="kpis" id="kpis" aria-label="Summary"></section>
+
+  <section class="panel lyPanel" aria-label="This year vs last year by week">
+    <div class="lyhead">
+      <div><h2>Units by week: this year vs last year</h2>
+        <p class="note" id="lyNote"></p></div>
+      <div class="lysum" id="lySum"></div>
+    </div>
+    <div class="lywrap"><div class="lyscroll" id="lyScroll"><div class="lychart" id="lyChart"></div><div class="lytable" id="lyTable"></div></div>
+      <div class="lyedge l" id="lyEdgeL" aria-hidden="true"></div><div class="lyedge r" id="lyEdgeR" aria-hidden="true"></div></div>
+    <div class="lyhint" id="lyHint"></div>
+  </section>
+
+  <section class="panels">
+    <div class="panel">
+      <h2>Where stock is at risk</h2>
+      <p class="note" title="Winter: left at season end (Christmas end Dec, other Winter end Feb) · Summer: carried into next summer · Continuity: beyond 26 weeks' cover">£ at landed cost ·<span class="pkey"><span><i style="background:var(--berry)"></i>Winter left</span><span><i style="background:#d98e2b"></i>Summer carry-over</span><span><i style="background:var(--pine-2)"></i>Over 26 wks</span></span></p>
+      <div id="leftChart"></div>
+    </div>
+    <div class="panel">
+      <h2>Lowest net margin</h2>
+      <p class="note" id="nmNote"></p>
+      <div id="nmChart"></div>
+    </div>
+    <div class="panel">
+      <h2>Running out</h2>
+      <p class="note">Winter lines selling out before season end · Continuity under 4 weeks' cover</p>
+      <div id="shortList"></div>
+    </div>
+  </section>
+
+  <section class="panel chPanel">
+    <div class="lyhead">
+      <div><h2>Sales &amp; margin by channel</h2><p class="note" id="chNote"></p></div>
+      <div class="chsort"><span class="flabel">Sort by</span><div class="seg" id="chSort"></div></div>
+    </div>
+    <div id="chChart"></div>
+  </section>
+
+  <section class="panel lpPanel" aria-label="Next L+ daily sales">
+    <div>
+      <h2>Next L+ daily sales</h2>
+      <p class="note" id="lpNote"></p>
+      <div class="lpstats" id="lpStats"></div>
+    </div>
+    <div>
+      <h2 class="h3">Units by day</h2>
+      <p class="note" id="lpChartNote"></p>
+      <div id="lpChart"></div>
+    </div>
+    <div>
+      <h2 class="h3">Lines sold</h2>
+      <p class="note">Net of returns · margin after Next's commission</p>
+      <div id="lpTop"></div>
+    </div>
+  </section>
+
+  <nav class="secnav" id="secnav" aria-label="Sections"></nav>
+  <div class="tilewrap">
+    <div id="sections"></div>
+    <aside class="detail" id="detail" aria-live="polite" aria-label="Product details"></aside>
+  </div>
+
+  <footer id="method"></footer>
+</div>
+<div id="tip" role="tooltip"></div>
+
+<script>
+const D = /*__DATA__*/null;
+const SHARED = /*__SHARED__*/false;          // share copies hide the import button
+// ---- outlook per measuring mode (from the line's season) ----
+// week labels: weeks after W53 belong to the 2027 plan (its W1 = our W53), so W61 shows as "W9 '27"
+const wl = w => (D.wk_lab && D.wk_lab[w]) || (w > D.end ? `W${w - 52} '27` : "W" + w);
+const endShort = e => e > D.end ? "end Feb" : "end Dec";
+const MODES = { clear: "Winter · clear by season end", summer: "Summer · sell-through & carry-over", cover: "Continuity · weeks of cover" };
+const STATUS = {
+  early:   { mode: "clear",  label: c => c.out <= D.cur ? "Sells out this week" : `Sells out ${wl(c.out)}`, short: "selling out", cls: "great", color: "var(--great)", icon: "★", rank: 0 },
+  low:     { mode: "cover",  label: () => "Low cover",        short: "low cover",        cls: "serious",  color: "var(--serious)",  icon: "!", rank: 1 },
+  well:    { mode: "clear",  label: () => "Well behind",      short: "well behind",      cls: "critical", color: "var(--critical)", icon: "✕", rank: 2 },
+  heavy:   { mode: "summer", label: () => "Heavy carry-over", short: "heavy carry-over", cls: "critical", color: "var(--critical)", icon: "✕", rank: 3 },
+  over:    { mode: "cover",  label: () => "Overstocked",      short: "overstocked",      cls: "critical", color: "var(--critical)", icon: "▲", rank: 4 },
+  behind:  { mode: "clear",  label: () => "Behind",           short: "behind",           cls: "serious",  color: "var(--serious)",  icon: "▼", rank: 5 },
+  carry:   { mode: "summer", label: () => "Carry-over",       short: "carry-over",       cls: "serious",  color: "var(--serious)",  icon: "▼", rank: 6 },
+  high:    { mode: "cover",  label: () => "High cover",       short: "high cover",       cls: "warning",  color: "var(--warning)",  icon: "△", rank: 7 },
+  track:   { mode: "clear",  label: () => "On track",         short: "on track",         cls: "good",     color: "var(--good)",     icon: "✓", rank: 8 },
+  sold:    { mode: "summer", label: () => "Sold through",     short: "sold through",     cls: "good",     color: "var(--good)",     icon: "✓", rank: 9 },
+  healthy: { mode: "cover",  label: () => "Healthy cover",    short: "healthy cover",    cls: "good",     color: "var(--good)",     icon: "✓", rank: 10 },
+  none:    { mode: "",       label: () => "Out of stock",     short: "out of stock",     cls: "neutral",  color: "var(--neutral)",  icon: "○", rank: 11 },
+};
+const ORDER = Object.keys(STATUS).sort((a, b) => STATUS[a].rank - STATUS[b].rank);
+const COVER_LOW = 4, COVER_HIGH = 26, COVER_OVER = 52, SUMMER_SOLD = 0.85, SUMMER_CARRY = 0.5;
+const BY = [["group", "Product group"], ["category", "Product category"], ["buyer", "Buyer"], ["season", "Season"], ["range", "Range (Christmas sub-sections)"]];
+const S = { group: "All", category: "All", buyer: "All", supplier: [], season: "All", status: [], lp: true, nl: false, q: "", sort: "outlook", by: "category" };
+
+const WEEKS = {}; const weeksTo = e => WEEKS[e] || (WEEKS[e] = Array.from({ length: e - D.cur + 1 }, (_, i) => D.cur + i));
+const f0 = n => Math.round(n).toLocaleString("en-GB");
+const gbp = n => Math.abs(n) >= 999500 ? "£" + (n / 1e6).toFixed(2) + "m" : (Math.abs(n) >= 9950 ? "£" + (n / 1000).toFixed(Math.abs(n) >= 99500 ? 0 : 1) + "k" : "£" + f0(n));
+const pct = x => (x == null || !isFinite(x)) ? "–" : Math.round(100 * x) + "%";
+const money = n => n >= 20 ? "£" + Math.round(n) : "£" + n.toFixed(2);
+const wks = n => !isFinite(n) ? "no sales" : n >= 99.5 ? "99+ wks" : n >= 9.95 ? Math.round(n) + " wks" : n.toFixed(1) + " wks";
+// change vs last year as a signed %, coloured; "new" when last year had none
+const vsLy = (ty, ly) => {
+  if (!(ly > 0.5)) return ty > 0.5 ? `<span class="small">new</span>` : "–";
+  const r = Math.round(100 * (ty / ly - 1));
+  return `<span class="${r > 0 ? "up" : r < 0 ? "down" : ""}">${r > 0 ? "+" : r < 0 ? "−" : ""}${Math.abs(r)}%</span>`;
+};
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// ---- last year's weekly shape, used to phase each line's current pace forward ----
+// per category (falls back to the season, then everything, where a category sold too little last year)
+function buildCurve(ls) {
+  const c = {}; for (let w = 1; w <= D.max_end; w++) c[w] = ls.reduce((a, l) => a + Math.max(0, l.ly[w] || 0), 0);
+  c.base = (c[D.last - 1] + c[D.last]) / 2;
+  c.restTo = e => weeksTo(e).reduce((a, w) => a + c[w], 0);
+  return c;
+}
+const CURVES = { all: buildCurve(D.lines) };
+const curveFor = l => {
+  const k1 = "c|" + l.category, k2 = "s|" + l.season;
+  if (!CURVES[k1]) CURVES[k1] = buildCurve(D.lines.filter(x => x.category === l.category));
+  if (!CURVES[k2]) CURVES[k2] = buildCurve(D.lines.filter(x => x.season === l.season));
+  return [CURVES[k1], CURVES[k2], CURVES.all].find(c => c.base >= 3 && c.restTo(l.end) > 0) || CURVES.all;
+};
+
+function calc(l) {
+  const lpDay = w => l.lpd.filter(x => x.wk === w).reduce((a, x) => a + x.u, 0);
+  const lpU = w => S.lp ? (l.lp[w] || 0) + lpDay(w) : 0;
+  const unitsW = w => (l.units[w] || 0) + lpU(w);
+  let sold = 0; for (let w = l.start; w <= D.last; w++) sold += unitsW(w);
+  const lpThisWk = S.lp ? l.lpd.filter(x => x.wk >= D.cur).reduce((a, x) => a + x.u, 0) : 0;   // L+ daily sales already in the current week
+  sold += lpThisWk;
+  const lpdU = l.lpd.reduce((a, x) => a + x.u, 0), lpdX = l.lpd.reduce((a, x) => a + x.x, 0);
+  const lpNet = lpdX * (1 - D.lp_daily.commission);
+  const lpGm = lpdU > 0 && lpNet > 0 ? (lpNet - lpdU * l.landed) / lpNet : null;
+  const arriving = l.arrivals.reduce((a, x) => a + x.qty, 0);
+  const unbooked = l.unbooked.reduce((a, x) => a + x.qty, 0);
+  const avail = l.stock + arriving;
+  const last = unitsW(D.last), prev = unitsW(D.last - 1), avg2 = (last + prev) / 2;
+  let avg4 = 0; for (let w = D.last - 3; w <= D.last; w++) avg4 += unitsW(w); avg4 /= 4;
+  const usePace = l.had_stock && avg2 > 0;
+  const cv = curveFor(l), weeks = weeksTo(l.end), nWeeks = weeks.length, cvRest = cv.restTo(l.end);
+  const demand = w => usePace ? avg2 * cv[w] / cv.base : (l.fc[w] || 0);
+  let st = l.stock, out = null, projSold = 0, dmdTot = 0;
+  const projW = [];
+  for (const w of weeks) {
+    st += l.arrivals.filter(x => x.wk === w).reduce((a, x) => a + x.qty, 0);
+    const d = demand(w); dmdTot += d;
+    const q = Math.min(d, Math.max(st, 0));
+    if (d > 0 && st < d - 0.5 && out === null) out = w;
+    st -= q; projSold += q;
+    projW.push({ w, sold: q, short: Math.max(0, d - q) });
+  }
+  const left = Math.max(st, 0);
+  const ratio = avail > 0 ? dmdTot / avail : null;
+  const gm = l.price > 0 ? (l.price - l.landed) / l.price : null;
+  // last 4 weeks' selling price, all channels (Tradeplan sales by customer account, ex VAT -> inc VAT to compare with RRP)
+  const VATm = 1 + ((D.nm_rates && D.nm_rates.vat) || 0.2);
+  const p4 = (l.p4 || []).filter(([i, u, x]) => u > 0 && x > 0.2 * u * Math.max(l.price, 1));   // drop fee / adjustment rows
+  const p4u = p4.reduce((a, z) => a + z[1], 0), p4x = p4.reduce((a, z) => a + z[2], 0);
+  const asp4 = p4u > 0 ? p4x / p4u * VATm : null, rrp = l.nm && l.nm.rrp > 0 ? l.nm.rrp : null;
+  const disc = asp4 && rrp ? 1 - asp4 / rrp : null;
+  // net margin per unit: price − landed − commission & ads − courier − warranty/returns/images (channel mix from the build)
+  const n = l.nm, nmCa = l.price * n.caP + n.caF, nmWr = l.price * n.wrP + n.wrF, nmCr = n.cr;
+  const nmU = l.price - l.landed - nmCa - nmWr - nmCr, nm = l.price > 0 ? nmU / l.price : null;
+  // continuity: weeks of cover on stock + due, at the 4-week rate (or the forecast where it hasn't sold)
+  const fcAvg = weeks.slice(0, 4).reduce((a, w) => a + (l.fc[w] || 0), 0) / 4;
+  const rate = avg4 > 0 ? avg4 : fcAvg;
+  const cover = avail <= 0 ? 0 : rate > 0 ? avail / rate : Infinity;
+  const overUnits = l.mode === "cover" ? Math.max(0, avail - COVER_HIGH * rate) : 0;
+  const stP = (sold + avail) > 0 ? sold / (sold + avail) : null;      // sold of everything bought
+  let status;
+  if (avail <= 0) status = "none";
+  else if (l.mode === "clear") status = ratio >= 1.1 && out !== null ? "early" : ratio >= 0.85 ? "track" : ratio >= 0.5 ? "behind" : "well";
+  else if (l.mode === "summer") status = stP >= SUMMER_SOLD ? "sold" : stP >= SUMMER_CARRY ? "carry" : "heavy";
+  else status = cover < COVER_LOW ? "low" : cover <= COVER_HIGH ? "healthy" : cover <= COVER_OVER ? "high" : "over";
+  const atRisk = l.mode === "cover" ? overUnits * l.landed : left * l.landed;
+  const thisWkShare = cvRest > 0 ? cv[D.cur] / cvRest : 1 / nWeeks;
+  // this year vs last year, by plan week (TY actual to last week, then projected sales)
+  const lyU = w => Math.max(0, l.ly[w] || 0);
+  const tyly = [];
+  for (let w = 1; w <= (D.chart_end || D.max_end); w++) {   // to the chart end (2028 W14)
+    const p = projW.find(x => x.w === w);
+    const fcw = w > D.last && w > l.end;           // after the line's season end: the Tradeplan forecast, so totals don't drop to 0
+    tyly.push({ w, ty: w <= D.last ? unitsW(w) : fcw ? Math.max(0, l.fc[w] || 0) : (p ? p.sold : 0), proj: w > D.last, fc: fcw, ly: lyU(w) });
+  }
+  // LY for 2027/2028 weeks = this chart's value 52 weeks earlier: 2026 sales where they've happened, else the projection / forecast
+  for (let i = 53; i < tyly.length; i++) { tyly[i].ly = tyly[i - 52].ty; tyly[i].lyp = tyly[i - 52].proj; }
+  const sumW = (k, a, b) => tyly.reduce((s, x) => s + (x.w >= a && x.w <= b ? x[k] : 0), 0);
+  return {
+    tyly, tyStd: sumW("ty", l.start, D.last), lyStd: sumW("ly", l.start, D.last),
+    lyLast: lyU(D.last), lyRest: sumW("ly", D.cur, l.end), hasLy: tyly.some(x => x.ly > 0),
+    sold, st: (sold + l.stock) > 0 ? sold / (sold + l.stock) : null, stP, arriving, unbooked, avail, last, avg2, avg4, rate, cover, overUnits,
+    p4, p4u, asp4, rrp, disc, nmCa, nmWr, nmCr, nmU, nm, nmStock: avail * nmU, needAvg: avail / nWeeks, needThis: avail * thisWkShare, usePace, dmdTot, projSold, out, left, ratio, status, gm, atRisk,
+    leftCost: left * l.landed, leftRetail: left * l.price, stockCost: avail * l.landed, stockRetail: avail * l.price,
+    short: Math.max(0, dmdTot - avail),
+    hist: Array.from({ length: 8 }, (_, i) => ({ w: D.last - 7 + i, tp: l.units[D.last - 7 + i] || 0, lp: lpU(D.last - 7 + i) })),
+    projW, lpSold: D.lp_weeks.reduce((a, w) => a + (l.lp[w] || 0), 0) + lpdU, lpThisWk, lpdU, lpdX, lpNet, lpGm,
+  };
+}
+
+function visible(rows, ignore = false) {       // ignore: true / "status" = skip the outlook filter, "supplier" = skip the supplier one
+  const ignoreStatus = ignore === true || ignore === "status";
+  const q = S.q.toLowerCase();
+  return rows.filter(r => (S.nl || r.l.status === "Live" || r.c.avail > 0)
+    && (S.group === "All" || r.l.group === S.group)
+    && (S.category === "All" || r.l.category === S.category)
+    && (S.buyer === "All" || r.l.buyer === S.buyer)
+    && (ignore === "supplier" || !S.supplier.length || S.supplier.includes(r.l.supplier))
+    && (S.season === "All" || r.l.season === S.season)
+    && (ignoreStatus || !S.status.length || S.status.includes(r.c.status))
+    && (!q || (r.l.name + " " + r.l.code + " " + r.l.ptype).toLowerCase().includes(q)));
+}
+
+const chipFor = (k, txt) => { const s = STATUS[k]; return `<span class="chip ${s.cls}"><span class="ic" style="background:${s.color}">${s.icon}</span>${txt}</span>`; };
+const chip = c => chipFor(c.status, STATUS[c.status].label(c));
+const countChips = rows => {
+  const counts = {}; rows.forEach(r => counts[r.c.status] = (counts[r.c.status] || 0) + 1);
+  return ORDER.filter(k => counts[k]).map(k => chipFor(k, `${counts[k]} ${STATUS[k].short}`)).join("");
+};
+
+const SORTS = [["outlook", "Outlook"], ["atRisk", "Stock at risk (£)"], ["stockval", "Stock value (£ at cost)"], ["avail", "Stock & due"], ["st", "Sell-through"], ["nm", "Net margin % (lowest first)"], ["vsly", "Change vs LY (worst first)"], ["name", "Name"]];
+const lyRatio = c => c.lyStd > 0.5 ? c.tyStd / c.lyStd : Infinity;
+const SORTERS = {
+  outlook: (a, b) => STATUS[a.c.status].rank - STATUS[b.c.status].rank || (a.c.status === "early" ? (a.c.out - b.c.out) : a.c.status === "low" ? (a.c.cover - b.c.cover) : (b.c.atRisk - a.c.atRisk)),
+  atRisk: (a, b) => b.c.atRisk - a.c.atRisk,
+  stockval: (a, b) => b.l.stock * b.l.landed - a.l.stock * a.l.landed || b.c.avail - a.c.avail,   // stock in hand x landed cost
+  avail: (a, b) => b.c.avail - a.c.avail,
+  st: (a, b) => (b.c.st ?? -1) - (a.c.st ?? -1),
+  nm: (a, b) => (a.c.nm ?? 9) - (b.c.nm ?? 9),
+  vsly: (a, b) => (lyRatio(a.c) - lyRatio(b.c)) || 0,
+  name: (a, b) => a.l.name.localeCompare(b.l.name),
+};
+
+// shorter wording for compact tiles (full wording on hover)
+function outlookShort(l, c) {
+  if (c.status === "none") return c.unbooked ? `No stock · ${f0(c.unbooked)} on order` : "No stock";
+  if (l.mode === "clear") {
+    if (c.status === "early") return `Clears ${c.out <= D.cur ? "this week" : "by " + wl(c.out)}` + (c.short >= 1 ? ` · ~${f0(c.short)} short` : "");
+    if (c.status === "track") return `On track to clear ${f0(c.avail)}`;
+    return `${f0(c.left)} left ${endShort(l.end)} (${gbp(c.leftCost)})`;
+  }
+  if (l.mode === "summer") return `${pct(c.stP)} sold · ${f0(c.left)} carry-over`;
+  if (!isFinite(c.cover)) return "No recent sales";
+  return `${wks(c.cover)} cover` + (c.status === "low" ? (l.stock <= 0 ? " · out now" : " · reorder") : c.overUnits >= 1 ? ` · ${f0(c.overUnits)} over 26 wks` : "");
+}
+function outlookLine(l, c) {
+  if (c.status === "none") return c.unbooked ? `No stock · ${f0(c.unbooked)} on order, not shipped` : "No stock, nothing due";
+  if (l.mode === "clear") {
+    if (c.status === "early") return `Clears all ${f0(c.avail)} ${c.out <= D.cur ? "this week" : "by " + wl(c.out)}` + (c.short >= 1 ? ` · ~${f0(c.short)} short` : "");
+    if (c.status === "track") return `On track to clear ${f0(c.avail)} by ${endShort(l.end)}`;
+    return `Sells ${f0(c.projSold)} of ${f0(c.avail)} by ${endShort(l.end)} · ${f0(c.left)} left (${gbp(c.leftCost)})`;
+  }
+  if (l.mode === "summer") return `${pct(c.stP)} sold · ${f0(c.left)} to carry over (${gbp(c.leftCost)})`;
+  if (!isFinite(c.cover)) return `${f0(c.avail)} stock & due, no recent sales`;
+  return `${wks(c.cover)} cover at ${f0(c.rate)}/wk` + (c.status === "low" ? (l.stock <= 0 ? " · out until next delivery" : " · reorder risk") :
+    c.overUnits >= 1 ? ` · ${f0(c.overUnits)} over 26 wks (${gbp(c.atRisk)})` : "");
+}
+
+// one key/value row in the tooltip's table style: label (+ small note) · value · extra
+const kv = (label, value, extra = "", cls = "", note = "") =>
+  `<tr class="${cls}"><td>${label}${note ? ` <span class="small">· ${note}</span>` : ""}</td><td class="r">${value}</td><td class="r x">${extra}</td></tr>`;
+// RRP vs the last 4 weeks' average selling price (all channels, inc VAT); hover for the price by channel
+const p4lab = () => `W${D.p4_weeks[0]}–W${D.p4_weeks[1]}`;
+const money2 = n => n >= 999.5 ? "£" + f0(n) : "£" + n.toFixed(2);
+function priceLine(l, c) {
+  const rrp = c.rrp ? `RRP <b>${money2(c.rrp)}</b>` : `<span>no RRP</span>`;
+  const asp = c.asp4 ? `4-wk avg <b>${money2(c.asp4)}</b>` : `<span>no sales ${p4lab()}</span>`;
+  const d = c.disc == null ? `<span class="disc na">–</span>` : c.disc >= 0.005 ? `<span class="disc off">−${Math.round(100 * c.disc)}%</span>` : `<span class="disc full">${c.disc <= -0.005 ? "+" + Math.round(-100 * c.disc) + "%" : "at RRP"}</span>`;
+  return `<div class="tprice" data-p="${D.lines.indexOf(l)}" title="">${rrp}<span>·</span>${asp}${d}</div>`;
+}
+// the price by channel table (hover cards)
+function priceTable(l, c) {
+  if (!c.p4.length) return `<div class="tsec">Selling price · ${p4lab()}</div><div class="small">No sales in the last 4 weeks${c.rrp ? ` · RRP ${money2(c.rrp)}` : ""}</div>`;
+  const V = 1 + ((D.nm_rates && D.nm_rates.vat) || 0.2);
+  const vs = p => !c.rrp ? "" : (d => `<span class="${d >= 0.005 ? "down" : d <= -0.005 ? "up" : ""}">${d >= 0.005 ? "−" + Math.round(100 * d) + "%" : d <= -0.005 ? "+" + Math.round(-100 * d) + "%" : "RRP"}</span>`)(1 - p / c.rrp);
+  const rows = c.p4.map(([i, u, x]) => { const ch = D.channels[i] || { name: "?", type: "" }, p = x / u * V;
+    return `<tr><td>${esc(chName(ch.name))}${/dsv|drop/i.test(ch.type) ? ' <span class="small">· trade price</span>' : ""}</td><td class="r">${f0(u)}</td><td class="r">${money2(p)}</td><td class="r dv">${vs(p)}</td></tr>`; });
+  return `<div class="tsec">Selling price · ${p4lab()} · inc VAT${c.rrp ? ` · RRP ${money2(c.rrp)}` : ""}</div>
+    <table class="wf pr">${rows.slice(0, 8).join("")}${rows.length > 8 ? `<tr><td colspan="4" class="small">+ ${rows.length - 8} more channels</td></tr>` : ""}
+    <tr class="sub"><td>All channels</td><td class="r">${f0(c.p4u)}</td><td class="r">${money2(c.asp4)}</td><td class="r dv">${vs(c.asp4)}</td></tr></table>
+    <div class="small" style="margin-top:2px">Average price = sales ÷ units for each customer account. DSV accounts buy at trade price, so they show a lower price than the shelf price.</div>`;
+}
+function tile(r) {
+  const { l, c } = r, s = STATUS[c.status];
+  const end = wl(l.end) + (l.mode === "clear" ? ` (${endShort(l.end)})` : "");
+  // headline facts: sell-through, margins, and the season's key risk
+  const key = l.mode === "clear" ? [c.left >= 0.5 ? gbp(c.leftCost) : "£0", "left " + endShort(l.end)]
+    : l.mode === "summer" ? [c.left >= 0.5 ? gbp(c.leftCost) : "£0", "carry-over"]
+    : [c.avail ? wks(c.cover).replace(" wks", "") : "–", "weeks cover"];
+  const facts = [[pct(c.st), "sell-through", false, "sell-thru"], [pct(c.gm), "gross margin", false, "GM"], [pct(c.nm), "net margin", c.nm < 0, "NM"],
+    [key[0], key[1], false, l.mode === "clear" ? "left " + endShort(l.end).replace("end ", "") : l.mode === "summer" ? "carry-over" : "wks cover"]];
+  // outlook rows by measuring mode
+  const sold = kv("Sold last week", f0(c.last), "", "", l.mode === "clear" ? `2-wk avg ${f0(c.avg2)}` : `4-wk avg ${f0(c.avg4)}`);
+  const proj = kv(`Projected to ${end}`, c.avail ? f0(c.projSold) : "–", "", "", c.usePace ? "current pace" : "Tradeplan forecast");
+  const rows = l.mode === "clear" ? [
+    kv("Stock & due to clear", f0(c.avail)),
+    kv("Needed per week", c.avail ? f0(c.needAvg) : "–", "", "", c.avail ? `${f0(c.needThis)} this week` : ""),
+    sold, proj,
+    kv(`Left at ${endShort(l.end)}`, c.left >= 0.5 ? f0(c.left) : "0", c.left >= 0.5 ? gbp(c.leftCost) : "clears", "sub"),
+  ] : l.mode === "summer" ? [
+    kv("Stock & due", f0(c.avail)),
+    kv("Sold this season", f0(c.sold), "", "", `since w/c ${D.wk_dates[l.start]}`),
+    sold, proj,
+    kv("Carry into next summer", f0(c.left), c.left >= 0.5 ? gbp(c.leftCost) : "none", "sub"),
+  ] : [
+    kv("Stock & due", f0(c.avail)),
+    sold,
+    kv("Weeks of cover", c.avail ? wks(c.cover) : "–", "", "", c.rate > 0 ? `at ${f0(c.rate)} / wk` : "no sales"),
+    proj,
+    kv(`Beyond ${COVER_HIGH} weeks`, f0(c.overUnits), c.overUnits >= 1 ? gbp(c.atRisk) : "none", "sub"),
+  ];
+  const lyRows = c.hasLy ? [
+    kv(l.mode === "clear" ? "Season to date" : "Year to date", `${f0(c.tyStd)} <span class="small">vs ${f0(c.lyStd)}</span>`, vsLy(c.tyStd, c.lyStd)),
+    kv(`Last week (W${D.last})`, `${f0(c.last)} <span class="small">vs ${f0(c.lyLast)}</span>`, vsLy(c.last, c.lyLast)),
+    kv(`W${D.cur}–${wl(l.end)} projected`, `${f0(c.projSold)} <span class="small">vs ${f0(c.lyRest)}</span>`, vsLy(c.projSold, c.lyRest)),
+  ] : [];
+  return `<article class="tile ${l.status !== "Live" ? "dim" : ""}" style="--accent:${s.color}" data-i="${D.lines.indexOf(l)}">
+    <div class="ttop">
+      <div class="timg">${l.image ? `<img src="${esc(l.image)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
+      <div class="tmeta"><div class="tname">${esc(l.name)}</div>
+        <div class="small">${esc(l.code)}${l.status !== "Live" ? " · " + esc(l.status) : ""} · ${esc(l.buyer)}</div>
+        <div class="tpath">${esc(l.category)}${l.ptype ? " › " + esc(l.ptype) : ""}</div>
+        <div class="tchip">${chip(c)}<span class="tmode">${esc(l.season)}</span></div></div>
+    </div>
+    ${priceLine(l, c)}
+    <div class="tfacts">${facts.map(([v, lab, neg, sh]) => `<div title="${lab}"><b class="${neg ? "neg" : ""}">${v}</b><span><span class="lf">${lab}</span><span class="ls">${sh}</span></span></div>`).join("")}</div>
+    <div class="tmsg" title="${esc(outlookLine(l, c))}"><span class="ml">${outlookLine(l, c)}</span><span class="ms">${outlookShort(l, c)}</span></div>
+    ${c.unbooked ? `<div class="tcmp"><span class="flag">${f0(c.unbooked)} on order, no container booked</span></div>` : ""}
+    <div class="tdet">
+    <div class="tkeep"><div class="tsec">Stock${l.stock > 0 && l.landed > 0 ? ` · ${gbp(l.stock * l.landed)} at cost` : ""}</div>${journey(l, c)}</div>
+    <div class="tsec">Outlook</div><table class="wf">${rows.join("")}</table>
+    <div class="tsec">vs last year</div>${c.hasLy ? `<table class="wf ly">${lyRows.join("")}</table>` : `<div class="small">No sales last year to compare (new line)</div>`}
+    <div class="tkeep"><div class="tsec">Weekly units</div><div class="tchart">${weekChart(c)}</div></div>
+    ${l.price > 0 ? nmTable(l, c, false) : `<div class="tsec">Margin per unit</div><div class="small">No selling price yet</div>`}
+    <div class="tfoot">
+      ${c.unbooked ? `<div class="flag">${f0(c.unbooked)} on order, no container booked</div>` : ""}
+      ${c.lpSold || l.lp_close ? `<div class="small">Next L+: ${f0(c.lpSold)} sold since ${D.wk_dates[D.lp_weeks[0]]} · ${f0(l.lp_close)} held at Next${c.lpGm != null ? ` · L+ margin ${pct(c.lpGm)}` : ""}</div>` : ""}
+    </div>
+    </div>
+  </article>`;
+}
+
+const keyOf = l => l[S.by] || "–";
+const LAST_KEYS = ["Not in PIM", "No buyer", "No supplier", "No category", "No Defined Season"];
+function sectionOrder(keys) {
+  return keys.sort((a, b) => {
+    if (S.by === "range") { const ia = D.xmas_sections.indexOf(a), ib = D.xmas_sections.indexOf(b); if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib); }
+    return (LAST_KEYS.includes(a) - LAST_KEYS.includes(b)) || a.localeCompare(b);
+  });
+}
+
+// filters: mark the ones in use, show "Clear filters" when any are
+function markFilters() {
+  const on = { fGroup: "group", fCat: "category", fBuyer: "buyer", fSeason: "season" };
+  let any = !!S.q || S.status.length > 0 || S.supplier.length > 0;
+  for (const [id, k] of Object.entries(on)) { const set = S[k] !== "All"; any = any || set; document.getElementById(id).classList.toggle("set", set); }
+  document.getElementById("fStatus").classList.toggle("set", S.status.length > 0);
+  document.getElementById("fReset").hidden = !any;
+}
+function render() {
+  if (document.getElementById("fReset")) markFilters();
+  const all = D.lines.map(l => ({ l, c: calc(l) }));
+  const rows = visible(all);
+  renderStatusPop(visible(all, true));
+  renderSuppPop(visible(all, "supplier"));
+  renderKpis(rows); renderLy(rows); renderPanels(rows); renderChannels(rows); renderLp(rows);
+  const keys = new Set(rows.map(r => keyOf(r.l)));
+  if (S.by === "range" && rows.some(r => D.xmas_sections.includes(r.l.range))) D.xmas_sections.forEach(k => keys.add(k));   // keep empty Christmas sections visible
+  const secs = sectionOrder([...keys]).map(name => ({ name, rs: rows.filter(r => keyOf(r.l) === name).sort(SORTERS[S.sort]) }));
+  const id = n => "sec-" + n.replace(/\W+/g, "-");
+  document.getElementById("secnav").innerHTML = secs.map(x =>
+    `<a href="#${id(x.name)}" class="${x.rs.length ? "" : "empty"}">${esc(x.name)} <span>${x.rs.length}</span></a>`).join("");
+  document.getElementById("sections").innerHTML = secs.map(({ name, rs }) => {
+    const t = k => rs.reduce((a, r) => a + r.c[k], 0);
+    const sold = t("sold"), stock = rs.reduce((a, r) => a + r.l.stock, 0);
+    return `<section class="sec" id="${id(name)}">
+      <div class="sechead"><h2>${esc(name)}</h2>
+        ${rs.length ? `<span class="secstats">${rs.length} line${rs.length > 1 ? "s" : ""} · ${pct(sold + stock ? sold / (sold + stock) : null)} sell-through · ${f0(t("avail"))} in stock & due · NM ${pct(t("stockRetail") ? t("nmStock") / t("stockRetail") : null)} · ${gbp(t("atRisk"))} at risk</span><span class="secchips">${countChips(rs)}</span>`
+                    : `<span class="secstats">No lines in this section in the Tradeplan</span>`}</div>
+      ${rs.length ? `<div class="tiles">${rs.map(tile).join("")}</div>` : ""}
+    </section>`;
+  }).join("") || `<p class="small" style="padding:20px">No lines match these filters.</p>`;
+  bindTips();
+  showDetail(PIN != null ? PIN : SHOWN);
+  if (typeof setFh === "function") setFh();
+}
+
+function renderKpis(rows) {
+  const t = (k, f) => rows.reduce((a, r) => a + (!f || f(r) ? r.c[k] : 0), 0);
+  const sold = t("sold"), stock = rows.reduce((a, r) => a + r.l.stock, 0), avail = t("avail"), arriving = t("arriving");
+  const retail = t("stockRetail"), cost = t("stockCost");
+  // purchased goods at landed cost = sold this season + in stock + still arriving
+  const lc = f => rows.reduce((a, r) => a + f(r) * r.l.landed, 0);
+  const vSold = lc(r => r.c.sold), vStock = lc(r => r.l.stock), vArr = lc(r => r.c.arriving), vBuy = vSold + vStock + vArr;
+  const kTile = (lab, val, sub, extra = "") => `<div class="kpi"><div class="lab">${lab}</div><div class="val">${val}</div>${sub ? `<div class="sub">${sub}</div>` : ""}${extra}</div>`;
+  const bar = parts => `<div class="kbar">${parts.filter(p => p[0] > 0).map(([v, col, tip]) => `<span style="flex:${v};background:${col}" title="${esc(tip || "")}"></span>`).join("")}</div>`;
+  const leg = rs => `<div class="kleg">${rs.map(([col, lab, v, pc]) => `<i style="background:${col}"></i><span>${lab}</span><b>${v}</b><em>${pc ?? ""}</em>`).join("")}</div>`;
+  const share = (v, of) => of ? pct(v / of) : "";
+  // 1. sell-through + where the purchased stock is now (at landed cost)
+  const k1 = kTile("Sell-through", pct(sold + stock ? sold / (sold + stock) : null), `${f0(sold)} sold this season · ${f0(stock)} in stock`,
+    bar([[vSold, "var(--pine-2)", "sold"], [vStock, "#9db8a8", "in stock"], [vArr, "#d5e1da", "arriving"]]) +
+    leg([["var(--pine-2)", "Sold", gbp(vSold), share(vSold, vBuy)], ["#9db8a8", "In stock", gbp(vStock), share(vStock, vBuy)]]
+      .concat(vArr > 0 ? [["#d5e1da", "Arriving", gbp(vArr), share(vArr, vBuy)]] : [])) +
+    `<div class="kfoot">Purchased ${gbp(vBuy)} at landed cost</div>`);
+  // 2. stock & due: in stock vs arriving, value at cost and retail
+  const k2 = kTile("Stock & due", `${f0(avail)}<small>units</small>`, `${f0(stock)} in stock · ${f0(arriving)} arriving`,
+    bar([[stock, "#9db8a8", f0(stock) + " in stock"], [arriving, "#d5e1da", f0(arriving) + " arriving"]]) +
+    `<div class="kduo"><div><b>${gbp(cost)}</b><span>at cost</span></div><div><b>${gbp(retail)}</b><span>at retail</span></div></div>`);
+  // 3. Winter pace: last week's sales against what's needed this week to clear by season end
+  const isW = r => r.l.mode === "clear", nW = rows.filter(isW).length;
+  let k3;
+  if (nW) {
+    const need = t("needThis", isW), last = t("last", isW), ratio = need > 0 ? last / need : null;
+    const scale = Math.max(need, last) * 1.12 || 1, col = ratio >= 1 ? "var(--good)" : ratio >= 0.7 ? "var(--warning)" : "var(--serious)";
+    k3 = kTile("Winter pace", `${f0(need)}<small>needed this week</small>`, `to clear Winter stock by season end (${f0(nW)} lines)`,
+      `<div class="kpace" title="Sold last week ${f0(last)} · needed ${f0(need)}"><span style="width:${(100 * last / scale).toFixed(1)}%;background:${col}"></span><i style="left:${(100 * need / scale).toFixed(1)}%"></i><em style="left:${(100 * need / scale).toFixed(1)}%">needed</em></div>` +
+      `<div class="kleg"><i style="background:${col}"></i><span>Sold last week</span><b>${f0(last)}</b><em>${pct(ratio)}</em></div>` +
+      `<div class="kfoot">${ratio >= 1 ? "Selling fast enough to clear" : `Needs ${f0(need - last)} more a week than last week`}</div>`);
+  } else {
+    k3 = kTile("Sold last week", `${f0(t("last"))}<small>units</small>`, `W${D.last} · 4-week average ${f0(t("avg4"))}`);
+  }
+  // 4. margin on stock & due, gross and net, at current selling prices
+  const gm = retail ? (retail - cost) / retail : null, nm = retail ? t("nmStock") / retail : null, mScale = Math.max(0.7, gm || 0);
+  const mbar = (lab, v, col) => `<div class="kmr"><span>${lab}</span><div class="kbar"><span style="flex:none;width:${(100 * Math.max(0, v || 0) / mScale).toFixed(1)}%;background:${v < 0 ? "var(--critical)" : col}"></span></div><b>${pct(v)}</b></div>`;
+  const k4 = kTile("Margin on stock", `${pct(gm)}<small>GM</small><span class="v2">${pct(nm)}<small>NM</small></span>`, `${gbp(t("nmStock"))} net margin on stock & due`,
+    mbar("Gross", gm, "#9db8a8") + mbar("Net", nm, "var(--pine-2)") + `<div class="kfoot">Net = after commission & ads, courier, warranty</div>`);
+  // 5. stock at risk, split by season
+  const risk = [["clear", "Winter left at end", "var(--berry)"], ["summer", "Summer carry-over", "#d98e2b"], ["cover", "Continuity > 26 wks", "var(--pine-2)"]]
+    .map(([m, lab, col]) => [t("atRisk", r => r.l.mode === m), lab, col]).filter(x => x[0] >= 1);
+  const atRisk = t("atRisk");
+  const k5 = kTile("Stock at risk", gbp(atRisk), `${pct(cost ? atRisk / cost : null)} of stock & due at cost`,
+    risk.length ? bar(risk.map(([v, lab, col]) => [v, col, lab])) + leg(risk.map(([v, lab, col]) => [col, lab, gbp(v), share(v, atRisk)])) : `<div class="kfoot">Nothing projected at risk</div>`);
+  // 6. line outlook: one segmented bar per season; click a colour to filter the tiles to it
+  const modes = [["clear", "Winter"], ["summer", "Summer"], ["cover", "Continuity"]];
+  const attn = rows.filter(r => ["early", "low", "well", "heavy", "over"].includes(r.c.status)).length;
+  const k6 = kTile("Line outlook", `${f0(rows.length)}<small>lines</small>`, `${f0(attn)} need attention · click colours to filter`,
+    modes.map(([m, lab]) => {
+      const rs = rows.filter(r => r.l.mode === m);
+      if (!rs.length) return "";
+      const cnt = {}; rs.forEach(r => cnt[r.c.status] = (cnt[r.c.status] || 0) + 1);
+      return `<div class="kol"><span>${lab}</span><div class="kseg">${ORDER.filter(k => cnt[k]).map(k =>
+        `<button type="button" data-st="${k}" class="${S.status.includes(k) ? "on" : ""} ${STATUS[k].cls === "warning" || k === "none" ? "dk" : ""}" style="flex:${cnt[k]};background:${STATUS[k].color}" title="${cnt[k]} ${lab} line${cnt[k] > 1 ? "s" : ""} ${STATUS[k].short} - click to add to / remove from the outlook filter">${cnt[k] / rs.length >= 0.1 ? cnt[k] : ""}</button>`).join("")}</div><b>${rs.length}</b></div>`;
+    }).join(""));
+  document.getElementById("kpis").innerHTML = k1 + k2 + k3 + k4 + k5 + k6;
+  document.querySelectorAll("#kpis [data-st]").forEach(b => b.onclick = () => {
+    const k = b.dataset.st;
+    S.status = S.status.includes(k) ? S.status.filter(x => x !== k) : S.status.concat(k);
+    render();
+  });
+}
+
+function renderLy(rows) {
+  const allW = rows.length && rows.every(r => r.l.mode === "clear");
+  const E = Math.max(D.end, ...rows.map(r => r.l.end));                 // to the latest season end in view (end Feb with Winter non-Christmas lines)
+  const from = allW ? D.season_start : Math.max(1, D.end - 32);          // chart window: Winter season, else the last 26 weeks + rest of year
+  const CE = D.chart_end || E;
+  const wk = []; for (let w = from; w <= CE; w++) wk.push(w);
+  const tot = wk.map(w => ({ w, proj: w > D.last, lyp: w > D.last + 52,
+    ty: rows.reduce((a, r) => a + r.c.tyly[w - 1].ty, 0), ly: rows.reduce((a, r) => a + r.c.tyly[w - 1].ly, 0),
+    fc: rows.reduce((a, r) => a + (r.c.tyly[w - 1].fc ? r.c.tyly[w - 1].ty : 0), 0) }));      // part from the Tradeplan forecast
+  const anyFc = tot.some(x => x.fc >= 0.5);
+  const t = k => rows.reduce((a, r) => a + r.c[k], 0);
+  const tyStd = t("tyStd"), lyStd = t("lyStd");
+  const L = tot.find(x => x.w === D.last), rest = tot.filter(x => x.w >= D.cur && x.w <= E);      // summary: to the season end
+  const tyRest = rest.reduce((a, x) => a + x.ty, 0), lyRest = rest.reduce((a, x) => a + x.ly, 0);
+  document.getElementById("lyNote").innerHTML = `Lines in this view · W${from}–W${D.last} actual${S.lp ? " incl. Next L+" : ""}, ` +
+    `W${D.cur} on projected at current pace (capped by stock) to each line's season end, then the Tradeplan forecast to ${wl(CE)} · last year = the same week a year earlier (2026 sales, then this year's projection)`;
+  document.getElementById("lySum").innerHTML = [
+    [vsLy(tyStd, lyStd), `${allW ? "season" : "season / year"} to date · ${f0(tyStd)} vs ${f0(lyStd)} LY`],
+    [vsLy(L.ty, L.ly), `last week (W${D.last}) · ${f0(L.ty)} vs ${f0(L.ly)} LY`],
+    [vsLy(tyRest, lyRest), `rest of ${allW || E > D.end ? "season" : "year"}, projected · ${f0(tyRest)} vs ${f0(lyRest)} LY`],
+  ].map(([a, b]) => `<div><b>${a}</b><span>${b}</span></div>`).join("");
+  // bars = this year (solid actual, light projected); amber line = last year
+  const scroller = document.getElementById("lyScroll"), keep = scroller.dataset.done ? scroller.scrollLeft : null;
+  const LBL = 74, COL = 34, n = tot.length, bw = COL, Wd = LBL + n * COL, H = 170, top = 18, base = H - 4;
+  const mx = Math.max(1, ...tot.map(x => Math.max(x.ty, x.ly)));
+  const y = v => base - (base - top) * Math.max(0, v) / mx;
+  let g = `<line x1="0" x2="${Wd}" y1="${base}" y2="${base}" stroke="var(--line)"/>`;
+  tot.forEach((x, i) => {
+    const h = base - y(x.ty);
+    const tip = `<title>${wl(x.w)} (w/c ${D.wk_dates[x.w]}): ${f0(x.ty)} ${x.proj ? "projected" : "sold"}${x.fc >= 0.5 ? ` (incl. ${f0(x.fc)} Tradeplan forecast)` : ""} · ${f0(x.ly)} LY</title>`;
+    if (h > 0) {
+      // projected part solid, Tradeplan-forecast part (lines past their own season end) as a lighter dashed block on top
+      const hp = base - y(x.ty - x.fc), hf = h - hp, bx = (LBL + i * bw + bw * 0.2).toFixed(1), bwid = (bw * 0.6).toFixed(1);
+      if (hp > 0.5) g += `<rect x="${bx}" y="${(base - hp).toFixed(1)}" width="${bwid}" height="${hp.toFixed(1)}" rx="3" fill="${x.proj ? "#9db8a8" : "var(--pine-2)"}">${tip}</rect>`;
+      if (hf > 0.5) g += `<rect x="${bx}" y="${y(x.ty).toFixed(1)}" width="${bwid}" height="${hf.toFixed(1)}" rx="3" fill="#e4ece7" stroke="#9db8a8" stroke-dasharray="3 2">${tip}</rect>`;
+    }
+  });
+  // last year: solid where it's actual sales, dashed where it's last year's projection / forecast (weeks after W${D.last} '27)
+  const pts = tot.map((x, i) => [LBL + (i + 0.5) * bw, y(x.ly), x.lyp]);
+  const path = ps => ps.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+  const k = pts.findIndex(p => p[2]);
+  const solid = k < 0 ? pts : pts.slice(0, k + 1), dashed = k < 0 ? [] : pts.slice(Math.max(0, k - 1));
+  g += `<path d="${path(solid)}" fill="none" stroke="#d98e2b" stroke-width="2.5" stroke-linejoin="round"/>`;
+  if (dashed.length > 1) g += `<path d="${path(dashed)}" fill="none" stroke="#d98e2b" stroke-width="2" stroke-dasharray="5 4" stroke-linejoin="round"/>`;
+  g += pts.map(p => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${p[2] ? 2.3 : 3}" fill="${p[2] ? "#fff" : "#d98e2b"}" stroke="${p[2] ? "#d98e2b" : "#fff"}" stroke-width="1.2"/>`).join("");
+  const xNow = LBL + (D.last - from + 1) * bw;
+  g += `<line x1="${xNow}" x2="${xNow}" y1="0" y2="${base}" stroke="var(--muted)" stroke-dasharray="3 3"/><text x="${xNow + 5}" y="11" font-size="11" fill="var(--muted)">projected →</text>`;
+  // year markers where the 2027 and 2028 plan weeks start
+  [[54, "2027 →"], [106, "2028 →"]].forEach(([w, txt]) => { const i = w - from; if (i > 0 && i < n) {
+    const xx = LBL + i * bw; g += `<line x1="${xx}" x2="${xx}" y1="0" y2="${base}" stroke="var(--line)" stroke-width="1.5"/><text x="${xx + 4}" y="11" font-size="11" font-weight="600" fill="var(--ink-2)">${txt}</text>`; } });
+  document.getElementById("lyChart").innerHTML = `<svg width="${Wd}" height="${H}" viewBox="0 0 ${Wd} ${H}" style="display:block" role="img" aria-label="Weekly units this year vs last year">${g}</svg>`;
+  const lyLegend = `<div class="jleg" style="margin:0"><span><i style="background:var(--pine-2)"></i>this year, sold</span><span><i style="background:#9db8a8"></i>this year, projected</span>${anyFc ? `<span><i style="background:#e4ece7;box-shadow:inset 0 0 0 1px #9db8a8"></i>Tradeplan forecast (lines past their season end)</span>` : ""}<span><i style="background:#d98e2b"></i>last year</span><span><i style="background:#fff;box-shadow:inset 0 0 0 1.5px #d98e2b;border-radius:50%"></i>last year, projected / forecast</span></div>`;
+  const big = n => n >= 9999.5 ? (n / 1000).toFixed(1) + "k" : f0(n);
+  const cells = f => tot.map(x => `<td class="${x.proj ? "proj" : ""}">${f(x)}</td>`).join("");
+  document.getElementById("lyTable").innerHTML = `<table style="width:${Wd}px"><colgroup><col style="width:${LBL}px">${tot.map(() => `<col style="width:${COL}px">`).join("")}</colgroup>
+    <thead><tr><th></th>${tot.map(x => `<th title="${wl(x.w)} · w/c ${D.wk_dates[x.w]}" class="${x.w === 54 || x.w === 106 ? "ny" : ""}">${wl(x.w).split(" ")[0]}</th>`).join("")}</tr></thead><tbody>
+    <tr><td>This year</td>${cells(x => big(x.ty))}</tr>
+    <tr class="ly"><td>Last year</td>${tot.map(x => `<td class="${x.lyp ? "lyp" : ""}">${big(x.ly)}</td>`).join("")}</tr>
+    <tr><td>vs LY</td>${tot.map(x => { const v = x.ly > 0.5 ? Math.round(100 * (x.ty / x.ly - 1)) : null;
+      return `<td class="vs ${x.proj ? "proj" : ""} ${v > 0 ? "up" : v < 0 ? "down" : ""}" title="${v == null ? "no sales last year" : (v > 0 ? "+" : "") + v + "% vs LY"}">${v == null ? (x.ty > 0.5 ? "new" : "–") : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v)}</td>`; }).join("")}</tr></tbody></table>
+`;
+  // first time: open the scroll a few weeks before this week; after a filter change keep the user's position
+  if (keep == null) { scroller.scrollLeft = Math.max(0, (D.last - from - 10) * COL); scroller.dataset.done = 1; } else scroller.scrollLeft = keep;
+  document.getElementById("lyHint").innerHTML = lyLegend + `<span style="margin-left:auto">Mouse wheel over the chart scrolls through the weeks: ${wl(from)} – ${wl(CE)} (w/c ${D.wk_dates[CE]}) · vs LY in % · italic = projected / forecast</span>
+    <button type="button" data-j="now">This week</button><button type="button" data-j="start">Start</button><button type="button" data-j="end">End</button>`;
+  document.querySelectorAll("#lyHint [data-j]").forEach(b => b.onclick = () => scroller.scrollTo({ behavior: "smooth",
+    left: b.dataset.j === "start" ? 0 : b.dataset.j === "end" ? scroller.scrollWidth : Math.max(0, (D.last - from - 10) * COL) }));
+}
+
+// ---- sales & margin by channel: this season's channel sales for the lines in view ----
+const CH_SORTS = [["x", "Sales"], ["gm", "Gross margin"], ["nm", "Net margin"]];
+let chSortBy = "x", CH_CACHE = [], chAll = false;
+const CH_TOP = 10;
+function channelStats(rows) {
+  const V = 1 + D.nm_rates.vat, onRrp = D.nm_rates.basis.toLowerCase().startsWith("rrp"), W = D.nm_rates.warranty;
+  const F = ["u", "x", "cost", "ca", "wr", "cr"], acc = {};
+  rows.forEach(({ l }) => (l.chs || []).forEach(([i, u, x]) => {
+    const ch = D.channels[i], lp = /A63831/.test(ch.name);
+    const a = acc[i] || (acc[i] = { ch, u: 0, x: 0, cost: 0, ca: 0, wr: 0, cr: 0, lines: [] });
+    const rrp = l.nm.rrp, useRrp = onRrp && rrp > 0;
+    const k = { u, x, cost: u * l.landed,
+      ca: useRrp ? u * rrp * ch.rate / (lp ? V : 1) : x * ch.rate * (lp ? 1 : V),
+      wr: useRrp ? u * rrp * W : x * W * V,
+      cr: ch.bcr ? u * l.nm.crQ : 0 };
+    F.forEach(f => a[f] += k[f]);
+    a.lines.push({ l, ...k });
+  }));
+  const fin = a => Object.assign(a, { gmV: a.x - a.cost, nmV: a.x - a.cost - a.ca - a.wr - a.cr,
+    gm: a.x > 0 ? (a.x - a.cost) / a.x : null, nm: a.x > 0 ? (a.x - a.cost - a.ca - a.wr - a.cr) / a.x : null });
+  const list = Object.values(acc).filter(a => a.x >= 1).map(fin);
+  const tot = fin(list.reduce((s, a) => { F.forEach(f => s[f] += a[f]); return s; },
+    { ch: { name: "All channels", type: "" }, u: 0, x: 0, cost: 0, ca: 0, wr: 0, cr: 0, lines: [] }));
+  return { list, tot };
+}
+function renderChannels(rows) {
+  const { list, tot } = channelStats(rows);
+  const k = chSortBy;
+  list.sort(k === "x" ? (a, b) => b.x - a.x : (a, b) => (a[k] ?? 9) - (b[k] ?? 9));
+  CH_CACHE = list;
+  const chNote = document.getElementById("chNote");
+  chNote.textContent = `Lines in this view · sales this season to W${D.last}, £ ex VAT · net after each channel's commission & ads, courier and warranty · hover a channel for detail`;
+  chNote.title = `Tradeplan sales by customer account; Winter lines from w/c ${D.wk_dates[D.season_start]}, others from w/c ${D.wk_dates[1]}. Margins at current landed cost.`;
+  const mxX = Math.max(1, ...list.map(a => a.x));
+  const mxP = Math.max(0.6, ...list.flatMap(a => [Math.abs(a.gm || 0), Math.abs(a.nm || 0)]));
+  const pbar = (v, col) => v == null ? "–" : `<div class="cbar"><span class="b" style="width:${(70 * Math.abs(v) / mxP).toFixed(1)}%;background:${v < 0 ? "var(--critical)" : col}"></span><span class="v ${v < 0 ? "neg" : ""}">${pct(v)}</span></div>`;
+  const row = (a, idx, cls = "") => `<div class="chrow ${cls}" ${idx != null ? `data-c="${idx}" tabindex="0"` : ""}>
+      <div class="chname">${esc(cls ? a.ch.name : chName(a.ch.name))}${a.ch.type ? `<span class="small">${esc(a.ch.type.replace(/\s*\(.*\)/, "").replace("?", ""))}</span>` : ""}</div>
+      <div class="cbar">${cls ? "" : `<span class="b" style="width:${(78 * a.x / mxX).toFixed(1)}%;background:var(--pine-2)"></span>`}<span class="v">${gbp(a.x)} <span class="small">${pct(tot.x ? a.x / tot.x : null)}</span></span></div>
+      <div class="r">${f0(a.u)}</div>
+      <div>${pbar(a.gm, "#9db8a8")}</div>
+      <div>${pbar(a.nm, "var(--pine-2)")}</div>
+      <div class="r ${a.nmV < 0 ? "neg" : ""}">${a.nmV < 0 ? "−" + gbp(-a.nmV) : gbp(a.nmV)}</div></div>`;
+  document.getElementById("chChart").innerHTML = list.length ? `<div class="chgrid">
+      <div class="hd">Channel</div><div class="hd">Sales ex VAT · share</div><div class="hd r">Units</div><div class="hd">Gross margin</div><div class="hd">Net margin</div><div class="hd r">Net £</div>
+      ${list.slice(0, chAll ? list.length : CH_TOP).map((a, i) => row(a, i)).join("")}${row(tot, null, "tot")}</div>
+      ${list.length > CH_TOP ? `<button type="button" class="chmore" id="chMore">${chAll ? "Show top " + CH_TOP : `Show all ${list.length} channels`}</button>` : ""}` : `<p class="small">No channel sales for this selection.</p>`;
+  const more = document.getElementById("chMore");
+  if (more) more.onclick = () => { chAll = !chAll; renderChannels(visible(D.lines.map(l => ({ l, c: calc(l) })))); };
+  document.querySelectorAll(".chrow[data-c]").forEach(el => {
+    const a = CH_CACHE[+el.dataset.c];
+    const show = e => { tip.innerHTML = chTipHtml(a); tip.style.display = "block"; move(e); };
+    el.onmouseenter = show; el.onfocus = () => { const b = el.getBoundingClientRect(); show({ clientX: b.left + 200, clientY: b.bottom }); };
+    el.onmousemove = move; el.onmouseleave = el.onblur = () => tip.style.display = "none";
+  });
+}
+function chTipHtml(a) {
+  const m = v => (v < 0 ? "−" : "") + "£" + Math.abs(v).toFixed(2), per = v => a.u > 0 ? v / a.u : 0, pc = v => a.x ? pct(v / a.x) : "";
+  const facts = [[gbp(a.x), "sales ex VAT"], [f0(a.u), "units"], [pct(a.gm), "gross margin"], [pct(a.nm), "net margin", a.nm < 0]];
+  const rows = [["Average price ex VAT", a.x, ""], ["− landed cost", -a.cost, ""], ["Gross margin", a.gmV, "sub"],
+    ["− commission & ads", -a.ca, ""], ["− courier (BCR)", -a.cr, ""], ["− warranty / returns / images", -a.wr, ""], ["Net margin", a.nmV, "nmr"]];
+  const worst = a.lines.filter(z => z.x >= Math.max(50, a.x * 0.005)).map(z => ({ ...z, nm: (z.x - z.cost - z.ca - z.wr - z.cr) / z.x }))
+    .sort((p, q) => p.nm - q.nm).slice(0, 6);
+  return `<div class="tn">${esc(chName(a.ch.name))}</div>
+    <div class="small">${esc(a.ch.name)}${a.ch.type ? " · " + esc(a.ch.type) : ""} · commission & ads ${pct(a.ch.rate)} · ${a.ch.bcr ? "we pay courier" : "no courier"}</div>
+    <div class="tfacts">${facts.map(([v, lab, neg]) => `<div><b class="${neg ? "neg" : ""}">${v}</b><span>${lab}</span></div>`).join("")}</div>
+    <div class="tsec">Average per unit</div><table class="wf">${rows.map(([lab, v, cls]) =>
+      `<tr class="${cls}"><td>${lab}</td><td class="r">${m(per(v))}</td><td class="r x">${cls || lab.startsWith("Av") ? pc(v) : ""}</td></tr>`).join("")}</table>
+    ${worst.length ? `<div class="tsec">Lowest net margin lines here</div><table class="wf">${worst.map(z =>
+      `<tr><td>${esc(z.l.name.length > 34 ? z.l.name.slice(0, 33) + "…" : z.l.name)}</td><td class="r">${gbp(z.x)}</td><td class="r x ${z.nm < 0 ? "neg" : ""}">${pct(z.nm)}</td></tr>`).join("")}</table>` : ""}`;
+}
+
+// panel rows: product code + a shortened name, so more fits in the same width (full name on hover)
+const shortName = n => n.replace(/^Charles Bentley\s+/i, "").replace(/\bChristmas\b/gi, "Xmas")
+  .replace(/\bPack of (\d+)\b/i, "$1pk").replace(/\bSet of (\d+)\b/i, "$1x").replace(/\s+with\s+/i, " w/ ")
+  .replace(/-?(\d+)\s*PCS\/SET\b/i, " $1pc").replace(/\s+-\s+/g, " ")
+  .replace(/\b([A-Z])([A-Z]{3,})\b/g, (m, x, y) => x + y.toLowerCase()).replace(/\s+/g, " ").trim();
+const prodLabel = l => `<span class="pc">${esc(l.code)}</span>${esc(shortName(l.name))}`;
+function renderPanels(rows) {
+  const risk = rows.filter(r => r.c.atRisk >= 1).sort((a, b) => b.c.atRisk - a.c.atRisk).slice(0, 10);
+  const mx = Math.max(1, ...risk.map(r => r.c.atRisk));
+  const why = r => r.l.mode === "clear" ? "left " + endShort(r.l.end) : r.l.mode === "summer" ? "carry-over" : "over 26 wks";
+  document.getElementById("leftChart").innerHTML = risk.map(r =>
+    `<div class="hbar" data-i="${D.lines.indexOf(r.l)}" tabindex="0"><span class="nm" title="${esc(r.l.code + " · " + r.l.name)}">${prodLabel(r.l)}</span>
+      <span><div class="bar mode-${r.l.mode}" style="width:${(100 * r.c.atRisk / mx).toFixed(1)}%"></div></span><span class="v">${gbp(r.c.atRisk)}</span></div>`).join("")
+    || `<p class="small">Nothing projected at risk for this selection.</p>`;
+  // lowest net margin %: lines holding stock & due, worst first (bar = how far below / above zero)
+  const nmRows = rows.filter(r => r.c.avail > 0 && r.l.price > 0 && r.c.nm != null);
+  const low = [...nmRows].sort((a, b) => a.c.nm - b.c.nm).slice(0, 10);
+  const nmMx = Math.max(0.01, ...low.map(r => Math.abs(r.c.nm)));
+  const negs = nmRows.filter(r => r.c.nm < 0);
+  document.getElementById("nmNote").innerHTML = `Lines with stock & due, at today's prices · ` +
+    (negs.length ? `<b class="neg">${negs.length} below zero</b> <span title="lost on stock & due if sold at today's prices">(−${gbp(-negs.reduce((a, r) => a + r.c.nmStock, 0))})</span>` : "none below zero");
+  document.getElementById("nmChart").innerHTML = low.map(r =>
+    `<div class="hbar" data-i="${D.lines.indexOf(r.l)}" tabindex="0"><span class="nm" title="${esc(r.l.code + " · " + r.l.name)}">${prodLabel(r.l)}</span>
+      <span><div class="bar ${r.c.nm < 0 ? "negbar" : "lowbar"}" style="width:${(100 * Math.abs(r.c.nm) / nmMx).toFixed(1)}%"></div></span><span class="v ${r.c.nm < 0 ? "neg" : ""}">${pct(r.c.nm)}</span></div>`).join("")
+    || `<p class="small">No lines with stock in this selection.</p>`;
+  const outs = rows.filter(r => r.c.status === "early" || r.c.status === "low")
+    .sort((a, b) => (a.c.status === "early" ? a.c.out - D.cur : a.c.cover) - (b.c.status === "early" ? b.c.out - D.cur : b.c.cover)).slice(0, 10);
+  const when = r => r.c.status === "early" ? (r.c.out <= D.cur ? ["now", "this week"] : ["soon", wl(r.c.out)]) : ["cover", r.l.stock <= 0 ? "out now" : "~" + wks(r.c.cover)];
+  document.getElementById("shortList").innerHTML = outs.length ? `<table class="mini fixed"><colgroup><col><col style="width:46px"><col style="width:76px"><col style="width:72px"></colgroup>
+    <thead><tr><th>Line</th><th class="r">Stock</th><th class="r">Runs out</th><th class="r" title="Winter: units of demand that stock can't cover · Continuity: weekly rate of sale">Short/rate</th></tr></thead><tbody>` +
+    outs.map(r => { const [cls, txt] = when(r); return `<tr class="hrow" data-i="${D.lines.indexOf(r.l)}" tabindex="0"><td class="nm" title="${esc(r.l.code + " · " + r.l.name)}">${prodLabel(r.l)}</td><td class="r">${f0(r.c.avail)}</td>
+      <td class="r"><span class="when ${cls}">${txt}</span></td><td class="r">${r.c.status === "early" ? f0(r.c.short) + " short" : f0(r.c.rate) + " / wk"}</td></tr>`; }).join("") + `</tbody></table>`
+    : `<p class="small">Nothing in this selection is running out.</p>`;
+}
+
+const dayName = d => new Date(d + "T12:00:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+function renderLp(rows) {
+  const LD = D.lp_daily, comm = LD.commission;
+  const recs = rows.flatMap(r => r.l.lpd.map(x => ({ ...x, l: r.l })));
+  const u = recs.reduce((a, x) => a + x.u, 0), xv = recs.reduce((a, x) => a + x.x, 0), pv = recs.reduce((a, x) => a + x.p, 0);
+  const cost = recs.reduce((a, x) => a + x.u * x.l.landed, 0), net = xv * (1 - comm), gm = net - cost;
+  const span = LD.days.length ? `${dayName(LD.days[0])} – ${dayName(LD.days[LD.days.length - 1])}` : "no daily files";
+  document.getElementById("lpNote").textContent = `Account ${LD.account} · ${span} · lines in this view`;
+  document.getElementById("lpStats").innerHTML = LD.days.length ? `
+    <div class="hero"><b>${pct(net > 0 ? gm / net : null)}</b><span>gross margin after ${Math.round(100 * comm)}% commission · ${gbp(gm)} on ${f0(u)} units (${pct(xv > 0 ? gm / xv : null)} of ex-VAT sales)</span></div>
+    <div><b>${gbp(pv)}</b><span>sales inc VAT</span></div>
+    <div><b>${gbp(xv)}</b><span>sales ex VAT</span></div>
+    <div><b>−${gbp(xv * comm)}</b><span>commission ${Math.round(100 * comm)}%</span></div>
+    <div><b>${gbp(net)}</b><span>net to us</span></div>
+    <div><b>−${gbp(cost)}</b><span>landed cost</span></div>
+    <div><b>${gbp(gm)}</b><span>gross margin</span></div>` : `<p class="small">No daily L+ files found.</p>`;
+  // units by day, with last week's Mon–Fri average per day as a reference
+  const days = LD.days.map(d => ({ d, u: recs.filter(x => x.d === d).reduce((a, x) => a + x.u, 0), x: recs.filter(x => x.d === d).reduce((a, x) => a + x.x, 0) }));
+  const refW = D.lp_weeks[D.lp_weeks.length - 1];
+  const ref = rows.reduce((a, r) => a + (r.l.lp[refW] || 0), 0) / 5;
+  document.getElementById("lpChartNote").innerHTML = `Net units · line = W${refW} weekly report average per day (${f0(ref)})`;
+  const Wd = Math.max(300, days.length * 30), H = 150, top = 18, base = H - 26, mx = Math.max(1, ref, ...days.map(x => x.u));
+  const bw = Math.min(64, (Wd - 20) / Math.max(1, days.length));
+  const y = v => base - (base - top) * Math.max(0, v) / mx;
+  let g = `<line x1="0" x2="${Wd}" y1="${base}" y2="${base}" stroke="var(--line)"/>`;
+  days.forEach((x, i) => {
+    const cx = 10 + i * ((Wd - 20) / days.length) + ((Wd - 20) / days.length) / 2;
+    const h = base - y(x.u);
+    if (h > 0) g += `<rect class="lpbar" data-d="${x.d}" x="${cx - bw / 2 + 1}" y="${y(x.u)}" width="${bw - 2}" height="${h}" rx="4" fill="var(--berry)"/>`;
+    const dd = new Date(x.d + "T12:00:00");
+    g += `<text x="${cx}" y="${(h > 0 ? y(x.u) : base) - 4}" font-size="11" font-weight="600" fill="var(--ink)" text-anchor="middle">${f0(x.u)}</text>`;
+    g += `<text x="${cx}" y="${H - 14}" font-size="10.5" fill="var(--ink-2)" text-anchor="middle">${dd.getDate()}</text>`;
+    g += `<text x="${cx}" y="${H - 3}" font-size="9.5" fill="var(--muted)" text-anchor="middle">${"SMTWTFS"[dd.getDay()]}</text>`;
+  });
+  if (ref > 0) g += `<line x1="0" x2="${Wd}" y1="${y(ref)}" y2="${y(ref)}" stroke="var(--pine-2)" stroke-width="1.5"/>`;
+  document.getElementById("lpChart").innerHTML = days.length ? `<svg width="100%" viewBox="0 0 ${Wd} ${H}" role="img" aria-label="Next L+ units by day">${g}</svg>` : "";
+  document.querySelectorAll(".lpbar").forEach(b => {
+    const x = days.find(z => z.d === b.dataset.d);
+    b.onmouseenter = e => { tip.innerHTML = `<div class="tn">${dayName(x.d)}</div><div class="small">${f0(x.u)} units net · ${gbp(x.x)} ex VAT</div>`; tip.style.display = "block"; move(e); };
+    b.onmousemove = move; b.onmouseleave = () => tip.style.display = "none";
+  });
+  // lines sold
+  const by = {};
+  recs.forEach(x => { const k = x.l.code; by[k] = by[k] || { l: x.l, u: 0, x: 0 }; by[k].u += x.u; by[k].x += x.x; });
+  const list = Object.values(by).filter(z => z.u !== 0 || z.x !== 0).sort((a, b) => b.x - a.x);
+  const other = Object.values(LD.other).reduce((a, v) => [a[0] + v[0], a[1] + v[1]], [0, 0]);
+  const unfiltered = S.group === "All" && S.category === "All" && S.buyer === "All" && !S.supplier.length && S.season === "All" && !S.status.length && !S.q;
+  document.getElementById("lpTop").innerHTML = (list.length ? `<table class="mini fixed"><colgroup><col><col style="width:52px"><col style="width:64px"><col style="width:58px"></colgroup><thead><tr><th>Line</th><th class="r">Units</th><th class="r">Ex VAT</th><th class="r">Margin</th></tr></thead><tbody>` +
+    list.slice(0, 7).map(z => { const n = z.x * (1 - comm); return `<tr class="hrow" data-i="${D.lines.indexOf(z.l)}" tabindex="0"><td class="nm" title="${esc(z.l.code + " · " + z.l.name)}">${prodLabel(z.l)}</td><td class="r">${f0(z.u)}</td><td class="r">${gbp(z.x)}</td><td class="r"><b>${z.u > 0 && n > 0 ? pct((n - z.u * z.l.landed) / n) : "–"}</b></td></tr>`; }).join("") +
+    `</tbody></table>${list.length > 7 ? `<div class="small" style="margin-top:4px">+ ${list.length - 7} more lines</div>` : ""}` : `<p class="small">No L+ sales for this selection.</p>`) +
+    (unfiltered && other[0] > 0 && other[1] > 50 ? `<div class="small" style="margin-top:6px">Also ${f0(other[0])} units (${gbp(other[1])} ex VAT) of products not in the Tradeplan (bundles, new lines).</div>` : "");
+}
+
+const tip = document.getElementById("tip");
+// stock journey: sold | in stock | arriving, as one segmented bar
+function journey(l, c) {
+  const wkl = [...new Set(l.arrivals.map(x => x.wk))].sort((a, b) => a - b).map(wl).join(", ");
+  const parts = [[c.sold, "var(--pine-2)", "sold"], [l.stock, "#9db8a8", "in stock"], [c.arriving, "#d5e1da", "arriving " + wkl]].filter(p => p[0] > 0);
+  const tot = parts.reduce((a, p) => a + p[0], 0) || 1;
+  return `<div class="jbar">${parts.map(p => `<span style="flex:${p[0] / tot};background:${p[1]}"></span>`).join("")}</div>
+    <div class="jleg">${parts.map(p => `<span><i style="background:${p[1]}"></i><b>${f0(p[0])}</b> ${p[2]}</span>`).join("")}</div>`;
+}
+// weekly bars: last 8 weeks actual, then projected to the line's season end (unmet demand stacked on top)
+function weekChart(c) {
+  const bars = c.hist.map(h => ({ w: h.w, a: h.tp + h.lp, p: 0, s: 0 }))
+    .concat(c.projW.map(p => ({ w: p.w, a: 0, p: p.sold, s: p.short })));
+  bars.forEach(b => { b.ly = c.tyly[b.w - 1] ? c.tyly[b.w - 1].ly : 0; });
+  const W = 300, H = 74, top = 6, base = H - 16, bw = (W - 4) / bars.length, mx = Math.max(1, ...bars.map(b => Math.max(b.a + b.p + b.s, b.ly)));
+  const y = v => (base - top) * v / mx;
+  let g = `<line x1="0" x2="${W}" y1="${base}" y2="${base}" stroke="var(--line)"/>`;
+  bars.forEach((b, i) => {
+    const x = 2 + i * bw + 1.5, w = bw - 3;
+    let yy = base;
+    for (const [v, col] of [[b.a, "var(--pine-2)"], [b.p, "#9db8a8"], [b.s, "#f0c9cf"]]) {
+      if (v <= 0) continue;
+      const h = Math.max(1.5, y(v));
+      g += `<rect x="${x.toFixed(1)}" y="${(yy - h).toFixed(1)}" width="${w.toFixed(1)}" height="${(h - (yy < base ? 2 : 0)).toFixed(1)}" rx="2" fill="${col}"/>`;
+      yy -= h;
+    }
+  });
+  // last year: amber tick across each week's slot
+  bars.forEach((b, i) => { if (b.ly > 0) { const yy = (base - y(b.ly)).toFixed(1);
+    g += `<line x1="${(2 + i * bw).toFixed(1)}" x2="${(2 + (i + 1) * bw).toFixed(1)}" y1="${yy}" y2="${yy}" stroke="#d98e2b" stroke-width="2.5" stroke-linecap="round"/>`; } });
+  const xNow = 2 + c.hist.length * bw;
+  g += `<line x1="${xNow}" x2="${xNow}" y1="${top - 4}" y2="${base}" stroke="var(--muted)" stroke-width="1"/>`;
+  const lab = (i, t, anchor) => `<text x="${(2 + i * bw + bw / 2).toFixed(1)}" y="${H - 3}" font-size="10" fill="var(--muted)" text-anchor="${anchor}">${t}</text>`;
+  g += lab(0, wl(bars[0].w), "start") + `<text x="${xNow + 3}" y="${top + 6}" font-size="10" fill="var(--muted)">now</text>` + lab(bars.length - 1, wl(bars[bars.length - 1].w), "end");
+  if (c.out && c.status === "early") { const i = bars.findIndex(b => b.w === c.out); g += lab(i, "out", "middle").replace('fill="var(--muted)"', 'fill="var(--berry)" font-weight="700"'); }
+  return `<svg width="100%" viewBox="0 0 ${W} ${H}" style="display:block;max-width:${W}px" aria-hidden="true">${g}</svg>
+    <div class="jleg"><span><i style="background:var(--pine-2)"></i>sold</span><span><i style="background:#9db8a8"></i>projected</span>${c.hasLy ? `<span><i style="background:#d98e2b;height:3px;vertical-align:2px"></i>last year</span>` : ""}${c.short > 0.5 ? `<span><i style="background:#f0c9cf"></i>can't supply</span>` : ""}</div>`;
+}
+// short channel names: "DUNELM LTD - Dropship" -> "Dunelm DSV", "Next Retail Limited - A63831" -> "Next L+"
+const chName = n => {
+  if (/A63831/.test(n)) return "Next L+";
+  const dsv = /drop ?ship|dsv|drshp/i.test(n);
+  let s = n.replace(/\s*\(.*?\)/g, " ").replace(/\s+-\s+.*$/, "").replace(/\b(Limited|Ltd|LTD|Retail|Stores|Brands|Managed Payments|Building Supplies)\b\.?/g, " ")
+    .replace(/\b([A-Z])([A-Z]{3,})\b/g, (m, a, b) => a + b.toLowerCase()).replace(/\s+/g, " ").trim();
+  return s + (dsv && !/dsv/i.test(s) ? " DSV" : "");
+};
+// per-unit margin waterfall, as in the range plan
+function nmTable(l, c, showCh = true) {
+  const n = l.nm, m = v => (v < 0 ? "−" : "") + "£" + Math.abs(v).toFixed(2), pc = v => l.price > 0 ? pct(v / l.price) : "";
+  const rows = [
+    ["Selling price ex VAT", l.price, "", ""],
+    ["− landed cost", -l.landed, "", ""],
+    ["Gross margin", l.price - l.landed, "sub", ""],
+    ["− commission & ads", -c.nmCa, "", n.ch.length ? "channel mix" : "default rate"],
+    ["− courier (BCR)", -c.nmCr, "", n.bshare < 0.999 ? `£${n.crQ.toFixed(2)} on ${pct(n.bshare)} of units` : n.crSrc],
+    ["− warranty / returns / images", -c.nmWr, "", ""],
+    ["Net margin", c.nmU, "nmr", ""],
+  ];
+  return `<div class="tsec">Margin per unit</div><table class="wf">${rows.map(([a, v, cls, note]) =>
+    `<tr class="${cls}"><td>${a}${note ? ` <span class="small">· ${esc(note)}</span>` : ""}</td><td class="r">${m(v)}</td><td class="r small">${cls || a.startsWith("Sell") ? pc(v) : ""}</td></tr>`).join("")}</table>
+    ${!showCh ? "" : n.ch.length ? `<div class="small" style="margin-top:3px">Sales by channel (commission & ads rate): ${n.ch.map(([nm, sh, r]) => `${esc(chName(nm))} ${pct(sh)} (${pct(r)})`).join(" · ")}</div>` : `<div class="small" style="margin-top:3px">No channel sales yet: default ${pct(D.nm_rates.default)} commission & ads</div>`}`;
+}
+function tipHtml(l) {
+  const c = calc(l);
+  const facts = [[pct(c.st), "sell-through"], [pct(c.gm), "gross margin"], [pct(c.nm), "net margin"], [c.atRisk >= 1 ? gbp(c.atRisk) : "£0", "at risk"]];
+  return `<div class="th">${l.image ? `<img src="${esc(l.image)}" alt="" onerror="this.style.display='none'">` : ""}
+      <div><div class="tn">${esc(l.name)}</div><div class="small">${esc(l.code)} · ${esc(l.supplier)}</div>
+      <div style="margin-top:4px">${chip(c)}</div></div></div>
+    <div class="tfacts">${facts.map(f => `<div><b>${f[0]}</b><span>${f[1]}</span></div>`).join("")}</div>
+    ${priceTable(l, c)}
+    <div class="tsec">Stock${l.stock > 0 && l.landed > 0 ? ` · ${gbp(l.stock * l.landed)} at cost` : ""}</div>${journey(l, c)}
+    ${c.unbooked ? `<div class="flag">${f0(c.unbooked)} on order, no container booked</div>` : ""}
+    <div class="tsec">Weekly units</div>${weekChart(c)}
+    ${l.price > 0 ? nmTable(l, c) : ""}
+    ${c.lpSold || l.lp_close ? `<div class="small" style="margin-top:4px">Next L+: ${f0(c.lpSold)} sold since ${D.wk_dates[D.lp_weeks[0]]} · ${f0(l.lp_close)} held at Next${c.lpGm != null ? ` · margin ${pct(c.lpGm)} after commission` : ""}</div>` : ""}`;
+}
+// ---- flip side of the pinned card: weekly sales vs forecast, stock and containers due (like the Tradeplan's chart) ----
+let FLIP = false, FRANGE = 8;          // weeks either side of now: 4, 8, 13 (26 wks) or 26 (1 year)
+const RANGES = [[4, "4 wks"], [8, "8 wks"], [13, "26 wks"], [26, "1 year"]];
+const niceUp = v => { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); return [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map(m => m * p).find(m => m >= v); };
+const wlab = w => (D.wk_lab && D.wk_lab[w]) || "W" + w;
+function flipData(l) {
+  const H0 = D.cur - ((l.hist && l.hist.f.length) || 0);
+  const lpW = w => S.lp ? (l.lp[w] || 0) + l.lpd.filter(x => x.wk === w).reduce((a, x) => a + x.u, 0) : 0;
+  const due = [...l.arrivals, ...(l.later || [])].filter(a => a.wk).sort((a, b) => a.wk - b.wk);
+  const dueIn = w => due.filter(x => x.wk === w).reduce((s, x) => s + x.qty, 0);
+  // projected stock from now: this week's stock + containers in, less the Tradeplan forecast (never below zero)
+  const proj = {}; let st = l.stock, out = null;
+  for (let w = D.cur; w <= D.chart_end; w++) {
+    st += dueIn(w);
+    const f = l.fc[w] || 0;
+    if (out == null && f > 0 && st < f - 0.5) out = w;
+    st = Math.max(0, st - f); proj[w] = st;
+  }
+  const [a, b] = [Math.max(1, D.cur - FRANGE), Math.min(D.chart_end, D.cur + FRANGE - 1)];   // N weeks back, this week + N-1 ahead
+  const rows = [];
+  for (let w = a; w <= b; w++) {
+    const past = w < D.cur, h = w - H0;
+    rows.push({ w, past, tp: past ? Math.max(0, l.units[w] || 0) : null, lp: past ? Math.max(0, lpW(w)) : 0,
+      fc: past ? (h >= 0 && l.hist ? l.hist.f[h] : null) : (l.fc[w] || 0),
+      st: past ? (h >= 0 && l.hist ? l.hist.s[h] : null) : proj[w], ctn: dueIn(w) });
+  }
+  return { rows, due, out };
+}
+function flipChart(rows) {
+  const n = rows.length, few = n <= 16, tiny = n <= 8;
+  const Wd = 340, Ht = few ? 250 : 236, pl = 30, pr = 34, pt = 24, pb = tiny ? 30 : 20, iw = Wd - pl - pr, ih = Ht - pt - pb, bw = iw / n;
+  const mU = niceUp(Math.max(1, ...rows.map(r => Math.max((r.tp || 0) + (r.lp || 0), r.fc || 0))) * (few ? 1.12 : 1));
+  const mS = niceUp(Math.max(1, ...rows.map(r => r.st || 0)));
+  const X = i => pl + i * bw, cx = i => X(i) + bw / 2, yU = v => pt + ih * (1 - v / mU), yS = v => pt + ih * (1 - v / mS), base = pt + ih;
+  const ci = rows.findIndex(r => !r.past);
+  let s = "";
+  if (ci >= 0) s += `<rect class="fut" x="${X(ci)}" y="${pt}" width="${iw - ci * bw}" height="${ih}"/>`;
+  [0, .25, .5, .75, 1].forEach(k => {
+    const y = pt + ih * (1 - k);
+    s += `<line class="${k ? "ax" : "ax0"}" x1="${pl}" x2="${pl + iw}" y1="${y}" y2="${y}"/>`;
+    if (k === 0 || k === .5 || k === 1) s += `<text x="${pl - 4}" y="${y + 3}" text-anchor="end">${f0(mU * k)}</text><text x="${pl + iw + 4}" y="${y + 3}" style="fill:#4a78b0">${f0(mS * k)}</text>`;
+  });
+  s += `<text x="${pl - 4}" y="${pt - 12}" text-anchor="end">units</text><text x="${pl + iw + 4}" y="${pt - 12}" style="fill:#4a78b0">stock</text>`;
+  const step = tiny ? 1 : few ? 2 : n > 30 ? 8 : 4;           // label every week only when they fit
+  rows.forEach((r, i) => {
+    if (r.past) {
+      const w = Math.max(1.5, bw * (few ? .56 : .66)), x = X(i) + (bw - w) / 2, tot = r.tp + r.lp;
+      if (r.tp > 0) s += `<rect class="b-tp" x="${x}" y="${yU(r.tp)}" width="${w}" height="${base - yU(r.tp)}" rx="${few ? 2 : 0}"/>`;
+      if (r.lp > 0) s += `<rect class="b-lp" x="${x}" y="${yU(tot)}" width="${w}" height="${yU(r.tp) - yU(tot)}"/>`;
+      if (few && tot > 0) s += `<text class="val" x="${cx(i)}" y="${yU(tot) - 4}" text-anchor="middle">${f0(tot)}</text>`;
+    }
+    if ((r.w - rows[0].w) % step === 0 && (few || n - i > 2)) {
+      s += `<text class="xl" x="${cx(i)}" y="${base + 13}" text-anchor="middle">${wlab(r.w).replace(" '", "'")}</text>`;
+      if (tiny) s += `<text class="xd" x="${cx(i)}" y="${base + 25}" text-anchor="middle">${esc((D.wk_dates[r.w] || "").replace(/ \d\d$/, ""))}</text>`;
+    }
+  });
+  // stock: actual (past snapshots) solid, projected dashed, with a light area beneath
+  const path = (sel, y, key) => { let d = "", on = false; rows.forEach((r, i) => { if (!sel(r, i) || r[key] == null) { on = false; return; } d += (on ? "L" : "M") + cx(i).toFixed(1) + " " + y(r[key]).toFixed(1) + " "; on = true; }); return d; };
+  const pastSt = path(r => r.past, yS, "st"), projSt = path((r, i) => !r.past || (rows[i + 1] && !rows[i + 1].past), yS, "st");
+  const pts = rows.map((r, i) => [r, i]).filter(([r]) => r.st != null);
+  if (pts.length > 1) s += `<path class="a-st" d="M${cx(pts[0][1])} ${base} ` + pts.map(([r, i]) => `L${cx(i).toFixed(1)} ${yS(r.st).toFixed(1)}`).join(" ") + ` L${cx(pts[pts.length - 1][1])} ${base} Z"/>`;
+  if (pastSt) s += `<path class="l-st" d="${pastSt}"/>`;
+  if (projSt) s += `<path class="l-st proj" d="${projSt}"/>`;
+  const fd = path(() => true, yU, "fc");
+  if (fd) s += `<path class="l-fc" d="${fd}"/>`;
+  if (few) rows.forEach((r, i) => {                       // points on the lines when there's room
+    if (r.st != null) s += `<circle class="d-st${r.past ? "" : " proj"}" cx="${cx(i)}" cy="${yS(r.st)}" r="2.8"/>`;
+    if (r.fc != null) s += `<circle class="d-fc" cx="${cx(i)}" cy="${yU(r.fc)}" r="2.6"/>`;
+  });
+  if (ci > 0) s += `<line class="now" x1="${X(ci)}" x2="${X(ci)}" y1="${pt}" y2="${base}"/><text x="${X(ci) + 3}" y="${pt + 10}" style="fill:var(--ink-2)">now</text>`;
+  rows.forEach((r, i) => {                                // containers due
+    if (!(r.ctn > 0)) return;
+    const lab = "+" + f0(r.ctn), w = lab.length * 5.8 + 10, x = Math.min(Math.max(cx(i) - w / 2, pl), pl + iw - w);
+    s += `<g class="ctn"><line x1="${cx(i)}" x2="${cx(i)}" y1="${pt - 4}" y2="${base}"/><rect x="${x}" y="${pt - 19}" width="${w}" height="14" rx="7"/><text x="${x + w / 2}" y="${pt - 9}" text-anchor="middle">${lab}</text></g>`;
+  });
+  rows.forEach((r, i) => s += `<rect class="hit${r.w === D.cur ? " on" : ""}" data-k="${i}" x="${X(i)}" y="${pt}" width="${bw}" height="${ih}"/>`);
+  return `<svg class="fchart" viewBox="0 0 ${Wd} ${Ht}" role="img" aria-label="Weekly units sold, Tradeplan forecast, stock and containers due">${s}</svg>`;
+}
+function flipRead(l, r) {
+  const head = `<b>${esc(wlab(r.w))}</b> · w/c ${esc(D.wk_dates[r.w] || "")}${r.past ? "" : r.w === D.cur ? " · this week" : " · ahead"}`;
+  const bits = [];
+  if (r.past) bits.push(`sold <b>${f0(r.tp + r.lp)}</b>${r.lp > 0 ? ` (${f0(r.lp)} Next L+)` : ""}`);
+  if (r.fc != null) bits.push(`forecast ${f0(r.fc)}`);
+  if (r.st != null) bits.push(`${r.past ? "stock" : "projected stock"} ${f0(r.st)}`);
+  else if (r.past) bits.push(`<span style="color:var(--muted)">no stock report that week</span>`);
+  if (r.ctn > 0) bits.push(`<b>container +${f0(r.ctn)}</b>`);
+  return head + "<br>" + bits.join(" · ");
+}
+function flipHtml(l) {
+  const { rows, due, out } = flipData(l);
+  const next = due.find(x => x.wk >= D.cur);
+  const list = due.filter(x => x.wk >= D.cur).map(x => `<div class="row"><span class="wk">${esc(wlab(x.wk))}<br><span class="s">w/c ${esc(D.wk_dates[x.wk] || "")}</span></span>
+      <span>${x.po ? esc(x.po) : "Plan order"}<br><span class="s">${esc(x.po ? x.status : "in the Tradeplan, no PO yet")}${x.wk > l.end ? " · after season end" : ""}</span></span><span class="q">+${f0(x.qty)}</span></div>`)
+    .concat(l.unbooked.map(x => `<div class="row"><span class="wk">Not booked</span><span>${esc(x.po)}<br><span class="s">${esc(x.status)}</span></span><span class="q">+${f0(x.qty)}</span></div>`)).join("");
+  return `<div class="fc-head"><div class="tn">${esc(l.name)}</div><div class="small">${esc(l.code)} · stock now ${f0(l.stock)}</div>
+      <div class="fc-rng" role="group" aria-label="Weeks shown">${RANGES.map(([v, t]) => `<button type="button" data-r="${v}" class="${FRANGE === v ? "on" : ""}" title="${v === 26 ? "26 weeks back and 26 ahead" : v === 13 ? "13 weeks back and 13 ahead" : `${v} weeks back and ${v} ahead (incl. this week)`}">${t}</button>`).join("")}</div></div>
+    ${flipChart(rows)}
+    <div class="fc-leg"><span><i style="background:var(--pine-2)"></i>Sold</span>${S.lp ? `<span><i style="background:#8fbfa8"></i>Next L+</span>` : ""}<span><i class="ln" style="border-color:#d98e2b;border-top-style:dashed"></i>Tradeplan forecast</span><span><i class="ln" style="border-color:#4a78b0"></i>Stock (dashed = projected)</span><span><i style="background:#fff4e2;border:1px solid #d98e2b"></i>Container due</span></div>
+    <div class="fc-read" id="fcRead">${flipRead(l, rows.find(r => r.w === D.cur) || rows[rows.length - 1])}</div>
+    ${out ? `<div class="fc-out bad">At the Tradeplan forecast, stock runs out in <b>${esc(wlab(out))}</b> (w/c ${esc(D.wk_dates[out] || "")})${next && next.wk > out ? ` · next container ${esc(wlab(next.wk))}` : ""}.</div>`
+          : `<div class="fc-out ok">Stock and containers due cover the Tradeplan forecast to ${esc(wlab(D.chart_end))}.</div>`}
+    <div class="tsec">Containers &amp; orders due</div>
+    <div class="fc-list">${list || `<div class="small">No containers or open orders due.</div>`}</div>
+    <div class="small" style="margin-top:6px">Projected stock = stock now + containers due − the Tradeplan forecast each week. Past stock = each week's Buying Report (archived reports before W38).</div>`;
+}
+function bindFlip(l) {
+  const box = document.getElementById("detail"), back = box.querySelector(".fside");
+  if (!back) return;
+  const { rows } = flipData(l), read = back.querySelector("#fcRead"), svg = back.querySelector("svg.fchart");
+  if (svg) svg.onmousemove = e => {
+    const h = e.target.closest(".hit"); if (!h) return;
+    svg.querySelectorAll(".hit.on").forEach(x => x.classList.remove("on")); h.classList.add("on");
+    read.innerHTML = flipRead(l, rows[+h.dataset.k]);
+  };
+  back.querySelectorAll(".fc-rng [data-r]").forEach(b => b.onclick = () => { FRANGE = +b.dataset.r; showDetail(SHOWN); });
+}
+function setFlip(on) {
+  const box = document.getElementById("detail");
+  if (!box || box.classList.contains("turning")) return;
+  const P = "perspective(1600px) ";
+  box.classList.add("turning");
+  box.style.transition = "transform .2s ease-in";
+  box.style.transform = P + "rotateY(90deg)";
+  setTimeout(() => {
+    FLIP = on;
+    showDetail(SHOWN);
+    box.scrollTop = 0;
+    box.style.transition = "none";
+    box.style.transform = P + "rotateY(-90deg)";
+    void box.offsetWidth;
+    box.style.transition = "transform .26s ease-out";
+    box.style.transform = P + "rotateY(0deg)";
+    setTimeout(() => { box.style.transition = ""; box.style.transform = ""; box.classList.remove("turning"); }, 280);
+  }, 200);
+}
+
+// ---- details column: the hovered product, or the one pinned by clicking its tile ----
+let PIN = null, SHOWN = null;
+function showDetail(i) {
+  const box = document.getElementById("detail");
+  if (!box) return;
+  SHOWN = i;
+  box.classList.toggle("pinned", PIN != null);
+  if (i == null || !D.lines[i]) {
+    box.innerHTML = `<div class="dempty"><b>Product details</b><br>Hover over a product to see its full details here.<br>Click a product to pin it.</div>`;
+  } else {
+    const flipped = PIN != null && FLIP;
+    box.innerHTML = (PIN != null
+      ? `<div class="dhead on"><span title="Click the tile again, or press Esc, to unpin">📌 Pinned</span><span class="dbtns">`
+        + `<button type="button" class="flipb" id="flipbtn" title="${flipped ? "Flip back to the product details" : "Flip the card to the weekly sales, forecast, stock and containers chart"}">${flipped ? "↩ Details" : "📈 Weekly chart"}</button>`
+        + `<button type="button" id="unpin">✕ Unpin</button></span></div>`
+        + (flipped ? `<div class="fside">${flipHtml(D.lines[i])}</div>` : tipHtml(D.lines[i]))
+      : `<div class="dhead"><span>Hovering · click the tile to pin it here</span></div>` + tipHtml(D.lines[i]));
+    const u = document.getElementById("unpin");
+    if (u) u.onclick = () => { PIN = null; markTiles(); showDetail(SHOWN); };
+    const fb = document.getElementById("flipbtn");
+    if (fb) { fb.onclick = () => setFlip(!FLIP); bindFlip(D.lines[i]); }
+  }
+  markTiles();
+}
+function markTiles() {
+  document.querySelectorAll(".tile[data-i]").forEach(el => {
+    el.classList.toggle("pinned", PIN != null && +el.dataset.i === PIN);
+    el.classList.toggle("showing", PIN == null && +el.dataset.i === SHOWN);
+  });
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && PIN != null && document.getElementById("fStatusPop").hidden) { PIN = null; showDetail(SHOWN); } });
+function bindTips() {
+  document.querySelectorAll(".tile[data-i]").forEach(el => {
+    const i = +el.dataset.i;
+    el.onmouseenter = () => { if (PIN == null && SHOWN !== i) showDetail(i); };
+    el.onclick = e => {
+      if (e.target.closest("a, button, input, select")) return;
+      PIN = PIN === i ? null : i;
+      showDetail(i);
+    };
+  });
+  document.querySelectorAll(".hbar[data-i], tr.hrow[data-i]").forEach(el => {
+    const l = D.lines[+el.dataset.i];
+    const show = e => { tip.innerHTML = tipHtml(l); tip.style.display = "block"; move(e); };
+    el.onmouseenter = show; el.onfocus = () => { const b = el.getBoundingClientRect(); show({ clientX: b.left, clientY: b.bottom }); };
+    el.onmousemove = move; el.onmouseleave = el.onblur = () => tip.style.display = "none";
+  });
+}
+// keep the tooltip fully inside the window: beside the pointer where it fits, flipped left / above where it doesn't,
+// clamped to the edges, and scaled down if the window is too small to hold it at full size
+function move(e) {
+  const m = 8;
+  tip.style.transform = "";
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  const s = Math.min(1, (innerHeight - 2 * m) / h, (innerWidth - 2 * m) / w);
+  tip.style.transformOrigin = "top left";
+  tip.style.transform = s < 1 ? `scale(${s})` : "";
+  const W = w * s, H = h * s;
+  let x = e.clientX + 14; if (x + W > innerWidth - m) x = e.clientX - W - 14;
+  let y = e.clientY + 14; if (y + H > innerHeight - m) y = e.clientY - H - 12;
+  tip.style.left = Math.max(m, Math.min(x, innerWidth - W - m)) + "px";
+  tip.style.top = Math.max(m, Math.min(y, innerHeight - H - m)) + "px";
+}
+
+// ---- filters ----
+const uniq = (k, f) => [...new Set(D.lines.filter(f || (() => true)).map(l => l[k]))].sort((a, b) => (LAST_KEYS.includes(a) - LAST_KEYS.includes(b)) || a.localeCompare(b));
+function fillSelect(id, key, opts, allLabel) {
+  const el = document.getElementById(id);
+  if (!opts.includes(S[key]) && S[key] !== "All") S[key] = "All";
+  el.innerHTML = [`<option value="All">${allLabel}</option>`].concat(opts.map(x => `<option value="${esc(x)}">${esc(x)}</option>`)).join("");
+  el.value = S[key];
+}
+function fillCats() { fillSelect("fCat", "category", uniq("category", l => S.group === "All" || l.group === S.group), "All categories"); }
+fillSelect("fGroup", "group", uniq("group"), "All groups");
+fillCats();
+fillSelect("fBuyer", "buyer", uniq("buyer"), "All buyers");
+// ---- supplier: type to search, tick one or more (list narrowed to the chosen buyer's suppliers) ----
+const fSupp = document.getElementById("fSupp"), fSuppPop = document.getElementById("fSuppPop"), fSuppBox = document.getElementById("fSuppBox");
+let suppCnt = {}, suppHi = 0;
+function fillSupps() {                                   // a buyer change drops ticked suppliers that aren't that buyer's
+  const ok = new Set(uniq("supplier", l => S.buyer === "All" || l.buyer === S.buyer));
+  S.supplier = S.supplier.filter(s => ok.has(s));
+}
+const suppMatches = () => {
+  const q = fSupp.value.trim().toLowerCase(), words = q.split(/\s+/).filter(Boolean);
+  return uniq("supplier", l => S.buyer === "All" || l.buyer === S.buyer).filter(s => words.every(w => s.toLowerCase().includes(w)));
+};
+const hiText = s => {
+  const words = fSupp.value.trim().split(/\s+/).filter(Boolean).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return words.length ? esc(s).replace(new RegExp("(" + words.map(w => esc(w)).join("|") + ")", "gi"), "<mark>$1</mark>") : esc(s);
+};
+function drawSuppList() {
+  const list = suppMatches(), q = fSupp.value.trim();
+  suppHi = Math.min(suppHi, Math.max(0, list.length - 1));
+  const notTicked = list.filter(s => !S.supplier.includes(s));
+  fSuppPop.innerHTML = `<div class="schips">${S.supplier.map(s => `<span class="schip" title="${esc(s)}"><span>${esc(s)}</span><button type="button" data-x="${esc(s)}" aria-label="Remove ${esc(s)}">✕</button></span>`).join("")}</div>
+    <div class="sbar"><span>${q ? `${list.length} match${list.length === 1 ? "" : "es"} for “${esc(q)}”` : `${list.length} suppliers${S.buyer !== "All" ? " for " + esc(S.buyer) : ""}`}</span>
+      <span>${q && notTicked.length > 1 ? `<button type="button" id="fSuppAll">Tick all ${notTicked.length}</button> ` : ""}${S.supplier.length ? `<button type="button" id="fSuppClear">Clear</button>` : ""}</span></div>
+    <div class="slist" role="listbox" aria-multiselectable="true">${list.length ? list.map((s, i) => `<label class="${i === suppHi ? "hi" : ""}${suppCnt[s] ? "" : " zero"}" data-s="${esc(s)}">
+      <input type="checkbox" ${S.supplier.includes(s) ? "checked" : ""}><span>${hiText(s)}</span><em>${suppCnt[s] || 0}</em></label>`).join("")
+      : `<div class="snone">No supplier matches “${esc(q)}”.</div>`}</div>
+    <div class="mselfoot"><span>Type part of a name · ↑↓ and Enter tick · counts are lines matching your other filters</span></div>`;
+  fSuppPop.querySelectorAll("label[data-s]").forEach(lab => lab.querySelector("input").onchange = e => toggleSupp(lab.dataset.s, e.target.checked));
+  fSuppPop.querySelectorAll("[data-x]").forEach(b => b.onclick = () => toggleSupp(b.dataset.x, false));
+  const all = document.getElementById("fSuppAll");
+  if (all) all.onclick = () => { S.supplier = [...S.supplier, ...notTicked]; fSupp.value = ""; render(); fSupp.focus(); };
+  const clr = document.getElementById("fSuppClear");
+  if (clr) clr.onclick = () => { S.supplier = []; render(); fSupp.focus(); };
+  fSuppPop.querySelector("label.hi")?.scrollIntoView({ block: "nearest" });
+}
+function toggleSupp(s, on) {
+  S.supplier = on ? (S.supplier.includes(s) ? S.supplier : [...S.supplier, s]) : S.supplier.filter(x => x !== s);
+  render();
+}
+function renderSuppPop(rowsNoSupp) {                 // called from render(): refresh counts, the list and the box's label
+  suppCnt = {}; rowsNoSupp.forEach(r => suppCnt[r.l.supplier] = (suppCnt[r.l.supplier] || 0) + 1);
+  const n = S.supplier.length;
+  fSupp.placeholder = !n ? "All suppliers" : n === 1 ? S.supplier[0] : `${n} suppliers`;
+  fSupp.title = n ? "Supplier: " + S.supplier.join(", ") : "Supplier - type to search, tick one or more";
+  fSuppBox.classList.toggle("set", n > 0);
+  if (!fSuppPop.hidden) drawSuppList();
+}
+const openSupp = open => {
+  if (open && fSuppPop.hidden) { suppHi = 0; fSuppPop.hidden = false; drawSuppList(); }
+  if (!open) { fSuppPop.hidden = true; fSupp.value = ""; }
+  fSupp.setAttribute("aria-expanded", String(open));
+};
+fSupp.onfocus = () => openSupp(true);
+fSupp.onclick = e => { e.stopPropagation(); openSupp(true); };
+fSuppPop.onclick = e => e.stopPropagation();
+fSupp.oninput = () => { suppHi = 0; openSupp(true); drawSuppList(); };
+fSupp.onkeydown = e => {
+  const list = suppMatches();
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openSupp(true); suppHi = Math.max(0, Math.min(list.length - 1, suppHi + (e.key === "ArrowDown" ? 1 : -1))); drawSuppList(); }
+  else if (e.key === "Enter" && list[suppHi]) { e.preventDefault(); toggleSupp(list[suppHi], !S.supplier.includes(list[suppHi])); fSupp.value = ""; suppHi = 0; drawSuppList(); }
+  else if (e.key === "Backspace" && !fSupp.value && S.supplier.length) { S.supplier = S.supplier.slice(0, -1); render(); }
+  else if (e.key === "Escape") { e.stopPropagation(); openSupp(false); fSupp.blur(); }
+  else if (e.key === "Tab") openSupp(false);
+};
+document.addEventListener("click", e => { if (!fSuppBox.contains(e.target)) openSupp(false); });
+fillSelect("fSeason", "season", uniq("season"), "All seasons");
+const fStatus = document.getElementById("fStatus"), fStatusPop = document.getElementById("fStatusPop");
+const OUT_QUICK = [["Behind & carry-over", ["behind", "well", "carry", "heavy"]], ["Overstocked", ["high", "over"]],
+                   ["All problems", ["behind", "well", "carry", "heavy", "high", "over"]], ["Running out", ["early", "low"]], ["On track", ["track", "sold", "healthy"]]];
+const stLabel = k => k === "early" ? "Selling out" : STATUS[k].label({ out: D.end });
+fStatusPop.innerHTML = `<div class="mselquick">Quick pick: ${OUT_QUICK.map(([n], i) => `<button type="button" data-q="${i}">${n}</button>`).join("")}</div>
+  <div class="mselcols">${[["clear", "Winter"], ["summer", "Summer"], ["cover", "Continuity"], ["", "Any season"]].map(([m, h]) =>
+    `<div><h4>${h}</h4>${ORDER.filter(k => STATUS[k].mode === m).map(k =>
+      `<label data-k="${k}"><input type="checkbox" value="${k}"><span class="ic" style="background:${STATUS[k].color}${STATUS[k].cls === "warning" ? ";color:#1b1b1b" : ""}">${STATUS[k].icon}</span>${stLabel(k)}<em></em></label>`).join("")}</div>`).join("")}</div>
+  <div class="mselfoot"><span>Tick any mix of outlooks · counts are lines matching your other filters</span><button type="button" id="fStatusClear">Clear outlooks</button></div>`;
+function renderStatusPop(rowsNoStatus) {
+  const cnt = {}; rowsNoStatus.forEach(r => cnt[r.c.status] = (cnt[r.c.status] || 0) + 1);
+  fStatusPop.querySelectorAll("label[data-k]").forEach(lab => {
+    const k = lab.dataset.k;
+    lab.querySelector("input").checked = S.status.includes(k);
+    lab.querySelector("em").textContent = cnt[k] || 0;
+    lab.classList.toggle("zero", !cnt[k]);
+  });
+  const n = S.status.length;
+  fStatus.textContent = !n ? "All outlooks" : n === 1 ? `${STATUS[S.status[0]].icon} ${stLabel(S.status[0])}` : `${n} outlooks`;
+  fStatus.title = n ? "Outlook: " + S.status.map(stLabel).join(", ") : "Outlook - pick one or more";
+}
+const openPop = open => { fStatusPop.hidden = !open; fStatus.setAttribute("aria-expanded", String(open)); };
+fStatus.onclick = e => { e.stopPropagation(); openPop(fStatusPop.hidden); };
+fStatusPop.onclick = e => e.stopPropagation();
+document.addEventListener("click", () => openPop(false));
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !fStatusPop.hidden) { openPop(false); fStatus.focus(); } });
+fStatusPop.onchange = () => { S.status = ORDER.filter(k => fStatusPop.querySelector(`input[value="${k}"]`)?.checked); render(); };
+fStatusPop.querySelectorAll("[data-q]").forEach(b => b.onclick = () => { S.status = ORDER.filter(k => OUT_QUICK[+b.dataset.q][1].includes(k)); render(); });
+document.getElementById("fStatusClear").onclick = () => { S.status = []; render(); };
+const fBy = document.getElementById("fBy");
+fBy.innerHTML = BY.map(([k, t]) => `<option value="${k}">Tiles by ${t.charAt(0).toLowerCase() + t.slice(1)}</option>`).join(""); fBy.value = S.by;
+const chSortEl = document.getElementById("chSort");
+chSortEl.innerHTML = CH_SORTS.map(([k, s]) => `<button type="button" data-k="${k}" class="${k === chSortBy ? "on" : ""}">${s}</button>`).join("");
+chSortEl.onclick = e => { const b = e.target.closest("button"); if (!b) return; chSortBy = b.dataset.k;
+  chSortEl.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); render(); };
+const fSort = document.getElementById("fSort");
+fSort.innerHTML = SORTS.map(([k, t]) => `<option value="${k}">Sort: ${t.charAt(0).toLowerCase() + t.slice(1)}</option>`).join("");
+const on = (id, key, after) => document.getElementById(id).onchange = e => { S[key] = e.target.value; if (after) after(); render(); };
+on("fGroup", "group", fillCats); on("fCat", "category"); on("fBuyer", "buyer", fillSupps); on("fSeason", "season");
+on("fBy", "by"); on("fSort", "sort");
+document.getElementById("fLp").onchange = e => { S.lp = e.target.checked; render(); };
+document.getElementById("fNl").onchange = e => { S.nl = e.target.checked; render(); };
+// compact tiles: remembered between sessions; only changes the layout, so no re-render needed
+const setCompact = on => { document.body.classList.toggle("compact", on); document.getElementById("fCompact").checked = on; try { localStorage.setItem("tracker_compact", on ? "1" : "0"); } catch (e) {} };
+document.getElementById("fCompact").onchange = e => setCompact(e.target.checked);
+// share copies open in compact view unless the viewer has switched it off; the full app defaults to off
+try { const c = localStorage.getItem("tracker_compact"); setCompact(c == null ? SHARED : c === "1"); } catch (e) { setCompact(SHARED); }
+document.getElementById("fReset").onclick = () => {
+  Object.assign(S, { group: "All", category: "All", buyer: "All", supplier: [], season: "All", status: [], q: "" });
+  document.getElementById("fQ").value = "";
+  fillCats(); fSupp.value = "";
+  ["fGroup", "fCat", "fBuyer", "fSeason"].forEach(id => document.getElementById(id).value = "All");
+  render();
+};
+// weekly chart: the mouse wheel scrolls it sideways (scrollbar hidden). Reaching an end flashes that edge and stops there;
+// only a fresh turn of the wheel after a short pause (a new gesture) then scrolls the page.
+(function () {
+  const sc = document.getElementById("lyScroll"), edge = { l: document.getElementById("lyEdgeL"), r: document.getElementById("lyEdgeR") };
+  const GAP = 350;                     // ms without wheel events = the next turn of the wheel is a new gesture
+  let lastT = 0, armed = null, passing = false;
+  const flash = side => { const el = edge[side]; el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); };
+  sc.addEventListener("wheel", e => {
+    if (e.ctrlKey) return;                                              // keep Ctrl+wheel for zoom
+    const now = performance.now(), fresh = now - lastT > GAP;
+    lastT = now;
+    if (fresh) passing = false;
+    if (passing) return;                                                // this gesture is already scrolling the page
+    const d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? sc.clientWidth : 1);
+    if (!d) return;
+    const max = sc.scrollWidth - sc.clientWidth, side = d < 0 ? "l" : "r";
+    const atEnd = side === "l" ? sc.scrollLeft <= 0 : sc.scrollLeft >= max - 1;
+    if (!atEnd) { armed = null; e.preventDefault(); sc.scrollLeft += d; return; }
+    if (armed === side && fresh) { passing = true; return; }           // already stopped here: this new turn scrolls the page
+    e.preventDefault();                                                 // hit the end: hold the page, flash the edge
+    if (armed !== side || fresh) flash(side);
+    armed = side;
+  }, { passive: false });
+})();
+// keep the section links just under the sticky filter bar
+const setFh = () => { const r = document.documentElement.style; r.setProperty("--fh", document.getElementById("filters").offsetHeight + "px");
+  r.setProperty("--nh", document.getElementById("secnav").offsetHeight + "px"); };
+setFh(); addEventListener("resize", setFh);
+let qT; document.getElementById("fQ").oninput = e => { clearTimeout(qT); qT = setTimeout(() => { S.q = e.target.value; render(); }, 200); };
+
+document.getElementById("subtitle").textContent =
+  `Sell-through, margin and stock outlook for every Tradeplan line, measured by season · ` +
+  `Tradeplan sales to W${D.last} · stock at ${D.stock_label} · built ${D.built}`;
+document.getElementById("method").innerHTML = `
+  <b>Measured by season</b> (Tradeplan season, else the PIM's): <b>Winter</b> lines must clear stock by their season end: <b>Christmas Décor</b> by the last week of December (W${D.end}, w/c ${D.wk_dates[D.end]}), <b>other Winter lines</b> by the last week of February (${wl(D.winter_end)}, w/c ${D.wk_dates[D.winter_end]}); season from w/c ${D.wk_dates[D.season_start]}. Weeks after W${D.end} are the 2027 Tradeplan's weeks (its W1 = w/c ${D.wk_dates[D.end]}), with its forecast and LY ·
+  <b>Summer</b> lines show the share of this year's stock sold since w/c ${D.wk_dates[1]} and what's carried into next summer: ✓ sold through ≥${Math.round(100 * SUMMER_SOLD)}% · ▼ carry-over ${Math.round(100 * SUMMER_CARRY)}–${Math.round(100 * SUMMER_SOLD)}% · ✕ heavy carry-over &lt;${Math.round(100 * SUMMER_CARRY)}% (sold ÷ sold + stock + due) ·
+  <b>Continuity</b> (and no season) lines show weeks of cover = stock & due ÷ average weekly sales over the last 4 weeks (the Tradeplan forecast where nothing sold): ! low &lt;${COVER_LOW} wks · ✓ healthy to ${COVER_HIGH} · △ high to ${COVER_OVER} · ▲ overstocked beyond ${COVER_OVER}. ·
+  <b>Sell-through</b> = units sold in the line's season ÷ (units sold + stock in hand). ·
+  <b>Stock</b> = WEBSA "Stock" on the latest Buying Report, ${esc(D.stock_label)} (incl. goods received but not yet available); open POs are capped at the report's OS Purchases, so containers that have landed aren't counted twice. ·
+  <b>Stock & due</b> = stock in hand + open POs booked to arrive by the line's season end (W${D.end}, or ${wl(D.winter_end)} for Winter non-Christmas lines; Qlik delivery date, else UK port ETA; lines with no container booked are flagged, not counted). ·
+  <b>Projection</b>: each line's average weekly sales over W${D.last - 1}–W${D.last}, phased on last year's weekly shape for its category (its season, or everything, where the category sold too little last year), capped by stock; lines with no stock or sales in the last two weeks use the Tradeplan forecast. Winter outlook (projected demand ÷ stock & due to season end): ★ sells out before season end (≥110%) · ✓ on track (85–110%) · ▼ behind (50–85%) · ✕ well behind (&lt;50%). ·
+  <b>Stock at risk</b> (£ at landed cost) = Winter stock left at season end + Summer stock carried into next summer + Continuity stock beyond ${COVER_HIGH} weeks' cover. ·
+  <b>Margin</b> = (selling price − landed cost) ÷ selling price, using the latest weekly average selling price where the line sold 3+ units in the last 4 weeks, else the season average. ·
+  <b>Net margin</b> (as the range plan) = selling price ex VAT − landed cost − commission & ads − courier (BCR) − warranty / returns / images (${pct(D.nm_rates.warranty)}). Commission & ads and courier come from ${D.nm_rates.file ? esc(D.nm_rates.file) : "default rates"}, worked out for each sales channel the line sold through this season (Tradeplan sales by customer account) and weighted by sales: rates are charged on the ${D.nm_rates.basis.toLowerCase().startsWith("rrp") ? "RRP" : "selling price"} inc VAT (Next L+ on the ex-VAT price), courier only on channels where we pay it, using the BCR quote from PromoPlan's RRP book (else ${pct(D.nm_rates.bcr_fallback)} of RRP). Lines with no channel sales use ${pct(D.nm_rates.default)} commission & ads. NM on stock = net margin £ on stock & due ÷ its value at current selling prices. ·
+  <b>Product group / category / type</b> from ${D.pim_file ? esc(D.pim_file) : "the PIM export (not found)"}; <b>buyer</b> from the Buying Report. ·
+  <b>Next L+</b>: account ${D.lp_daily.account} only, from Next's weekly brand stock reports for W${D.lp_weeks.join(" and W")} plus the daily sales reports (${D.lp_daily.days.map(dayName).join(", ")}); drop-ship account A31780 is excluded because it's already in the sales reports. None of this is in the Tradeplan yet; turning the switch off shows the Tradeplan alone. L+ margin = (ex-VAT sales × ${Math.round(100 * (1 - D.lp_daily.commission))}% after Next's ${Math.round(100 * D.lp_daily.commission)}% commission − units × landed cost) ÷ ex-VAT sales after commission. ·
+  <b>Last year</b> = the Tradeplan's LY units for the same plan week (units only). This year's actuals include Next L+ when the switch is on; weeks from W${D.cur} are projected. A line with no LY sales shows as "new". ·
+  Not-live and removed lines with no stock left are hidden unless "Show not-live lines" is on.`;
+// ---- Next L+ file calendar: one cell per day from the first L+ week to the end of this month ----
+//   dark green = daily report imported · light green = covered by a weekly report (Mon-Fri)
+//   amber = day has passed but no report yet · grey = still to come · outlined = today
+// (Next's daily report for a day arrives the next morning, so only days before today can be missing.)
+function lpCalendar() {
+  const el = document.getElementById("lpCal");
+  if (!el) return;
+  const C = D.lp_cal || { weekly: [], daily: {} };
+  const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const now = new Date(); now.setHours(12, 0, 0, 0);
+  const today = iso(now);
+  const wk1 = new Date(2025, 11, 29, 12);                                  // plan W1 = w/c 29 Dec 2025
+  const starts = C.weekly.map(r => r[0]).concat(Object.keys(C.daily)).sort();
+  if (!starts.length) { el.innerHTML = `<div class="ch"><b>Next L+ reports</b><span>none imported yet</span></div>`; return; }
+  const first = new Date(starts[0] + "T12:00:00");
+  first.setDate(first.getDate() - ((first.getDay() + 6) % 7));              // back to Monday
+  const last = new Date(now); last.setDate(now.getDate() + (6 - ((now.getDay() + 6) % 7)));   // this week's Sunday
+  // show the last 3 weeks, or from the earliest missing day if that's older
+  const inW = s => C.weekly.some(([a, b]) => s >= a && s <= b);
+  let firstMiss = null;
+  for (let d = new Date(first); iso(d) < today; d.setDate(d.getDate() + 1)) if (!C.daily[iso(d)] && !inW(iso(d))) { firstMiss = new Date(d); break; }
+  const recent = new Date(last); recent.setDate(last.getDate() - 20);
+  const from = firstMiss && firstMiss < recent ? firstMiss : recent;
+  from.setDate(from.getDate() - ((from.getDay() + 6) % 7));
+  if (from > first) first.setTime(from.getTime());
+  const inWeekly = s => C.weekly.some(([a, b]) => s >= a && s <= b);
+  const fmt = d => d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+  let rows = "", missing = 0, have = 0;
+  for (let m = new Date(first); m <= last; m.setDate(m.getDate() + 7)) {
+    const w = Math.round((m - wk1) / 864e5 / 7) + 1;
+    rows += `<div class="wk">${w > 53 ? "W" + (w - 52) : "W" + w}</div>`;
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(m); d.setDate(m.getDate() + i);
+      const s = iso(d), daily = C.daily[s], weekly = inWeekly(s);
+      const cls = daily ? "daily" : weekly ? "weekly" : s < today ? "miss" : "future";
+      const tip = daily ? `daily report imported (.${daily})` : weekly ? "covered by the weekly report" : s < today ? "no report yet" : s === today ? "today - its report arrives tomorrow" : "still to come";
+      missing += cls === "miss"; have += cls === "daily" || cls === "weekly";
+      rows += `<div class="d ${cls}${s === today ? " today" : ""}" title="${fmt(d)} · ${tip}">${d.getDate() === 1 ? "1/" + (d.getMonth() + 1) : d.getDate()}</div>`;
+    }
+  }
+  el.title = "Next L+ reports by day - dark green: daily report · light green: weekly report (Mon-Fri) · amber: missing · grey: to come · outlined: today";
+  el.innerHTML = `<div class="ch"><b>Next L+ reports</b>${missing ? `<span class="miss">${missing} day${missing > 1 ? "s" : ""} missing</span>` : `<span>up to date</span>`}<span>hover for key</span></div>
+    <div class="cg"><div></div>${["M", "T", "W", "T", "F", "S", "S"].map(x => `<div class="dh">${x}</div>`).join("")}${rows}</div>`;
+}
+
+// ---- Import Next L+ files: works when the tracker is opened with "Run Tracker.bat" (local server on :8767) ----
+(function () {
+  const box = document.getElementById("imp"), btn = document.getElementById("lpImport"), inp = document.getElementById("lpFile"), msg = document.getElementById("impMsg");
+  if (SHARED) { box.remove(); return; }
+  const served = location.protocol.startsWith("http");
+  const say = h => msg.innerHTML = h;
+  const done = sessionStorage.getItem("lpImportDone");
+  if (done) { say(done); sessionStorage.removeItem("lpImportDone"); }
+  lpCalendar();
+  btn.onclick = () => {
+    if (!served) return say(`<span class="err">To import, open the tracker from the <b>Sell-through Tracker</b> shortcut on your Desktop</span> (this copy was opened as a file, so it can't save anything).`);
+    inp.click();
+  };
+  inp.onchange = async () => {
+    const files = [...inp.files]; inp.value = "";
+    if (!files.length) return;
+    btn.disabled = true;
+    const ok = [], bad = [];
+    for (const f of files) {
+      say(`Checking ${esc(f.name)}…`);
+      try {
+        const r = await fetch("/api/import?name=" + encodeURIComponent(f.name), { method: "POST", body: f });
+        const j = await r.json();
+        (j.ok ? ok : bad).push(j.ok ? `${j.label}${j.replaced ? " (replaced)" : ""} · ${j.rows} L+ rows` : j.error);
+      } catch (e) { bad.push(`${esc(f.name)}: couldn't reach the tracker - reopen it from the Sell-through Tracker shortcut on your Desktop`); }
+    }
+    if (!ok.length) { btn.disabled = false; return say(bad.map(x => `<span class="err">${esc(x)}</span>`).join("<br>")); }
+    say(`Imported ${ok.length} file${ok.length > 1 ? "s" : ""} · rebuilding the tracker…`);
+    try {
+      const r = await fetch("/api/rebuild", { method: "POST" }), j = await r.json();
+      if (!j.ok) throw new Error((j.log || [j.error]).slice(-3).join(" | "));
+      sessionStorage.setItem("lpImportDone", `<span class="ok">Imported & rebuilt ${esc(j.built)}</span><br>${ok.map(esc).join("<br>")}` +
+        (bad.length ? "<br>" + bad.map(x => `<span class="err">Skipped: ${esc(x)}</span>`).join("<br>") : ""));
+      location.reload();
+    } catch (e) {
+      btn.disabled = false;
+      say(`<span class="err">Files saved, but the rebuild failed: ${esc(String(e.message || e))}</span>`);
+    }
+  };
+})();
+render();
+</script>
+</body>
+</html>

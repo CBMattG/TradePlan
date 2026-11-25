@@ -1,0 +1,8 @@
+# Sell-through Tracker: code is tracked, its data and built output are not (same rule as the Tradeplan's data/)
+Tradeplan Sell-through Tracker.html
+Next L+ imports/
+Stock history.json
+Net Margin Inputs.xlsx
+Embedded images.json
+Shared/
+*.log
