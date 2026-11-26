@@ -12,7 +12,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
@@ -1706,11 +1706,12 @@ class Handler(SimpleHTTPRequestHandler):
     # ---- catalogue status + outstanding purchases (from the "Buying Report") ----
     @staticmethod
     def aggregate_buying(raw):
-        """Read a Buying Report → {code: {status, osPurchases, stock}} for WEBSA rows only.
+        """Read a Buying Report → {code: {status, osPurchases, stock, buyer}} for WEBSA rows only.
         Columns: B=product code, D=location (keep only 'WEBSA'), E=catalog status
-        (LIVE/NOT LIVE → Live/Not Live), H=Stock (live warehouse stock), M=OS Purchases —
-        or wherever a header row (Product / Location / Catalog Status / Stock / OS
-        Purchases) puts them, so a raw export starting at column A reads too."""
+        (LIVE/NOT LIVE → Live/Not Live), F=Buyer ("Amy - CBON" → "Amy"), H=Stock (live
+        warehouse stock), M=OS Purchases — or wherever a header row (Product / Location /
+        Catalog Status / Buyer / Stock / OS Purchases) puts them, so a raw export starting
+        at column A reads too."""
         import io
         import warnings
         import openpyxl
@@ -1724,7 +1725,7 @@ class Handler(SimpleHTTPRequestHandler):
         out, n = {}, 0
         # fixed layout (B code, D location, E status, H stock, M OS) unless a header row
         # names the columns — a raw export starts at column A, with title rows above
-        col = {"code": 1, "loc": 3, "status": 4, "stock": 7, "osp": 12}
+        col = {"code": 1, "loc": 3, "status": 4, "buyer": 5, "stock": 7, "osp": 12}
         def header_cols(row):
             names = [str(c or "").strip().lower() for c in row]
             if "location" not in names or not ({"catalog status", "catalogue status"} & set(names)):
@@ -1732,7 +1733,7 @@ class Handler(SimpleHTTPRequestHandler):
             found = {"loc": names.index("location"),
                      "status": names.index("catalog status" if "catalog status" in names else "catalogue status")}
             for key, want in (("code", ("product", "product code")), ("stock", ("stock",)),
-                              ("osp", ("os purchases", "os"))):
+                              ("osp", ("os purchases", "os")), ("buyer", ("buyer",))):
                 j = next((names.index(w) for w in want if w in names), None)
                 if j is not None:
                     found[key] = j
@@ -1771,6 +1772,9 @@ class Handler(SimpleHTTPRequestHandler):
                 osp = cell("osp")                               # OS Purchases
                 if isinstance(osp, (int, float)):
                     rec["osPurchases"] = round(float(osp))
+                by = str(cell("buyer") or "").split(" - ")[0].strip()   # "Amy - CBON" → "Amy"
+                if by and by.lower() != "none":
+                    rec["buyer"] = by
                 if rec:
                     out[code] = rec
                     n += 1
@@ -1839,6 +1843,9 @@ class Handler(SimpleHTTPRequestHandler):
                         touched = True
                     if rec.get("osPurchases") is not None:
                         s["os_purchases"] = rec["osPurchases"]
+                        touched = True
+                    if rec.get("buyer"):                    # the report's buyer (read by the Sell-through Tracker)
+                        s["buyer"] = rec["buyer"]
                         touched = True
                     if rec.get("stock") is not None:
                         s["stock_now"] = rec["stock"]
@@ -2181,7 +2188,14 @@ class Handler(SimpleHTTPRequestHandler):
                         Sales Value TY / Sales Qty TY (+ budget, LY, GM columns, ignored),
                         one row per product × customer including zero rows;
                         (before) cmp_product / soh_cusndcode / [SOH Source Acc Name] /
-                        Sales / Quantity, sales rows only.
+                        Sales / Quantity, sales rows only;
+                        (daily) Channel Code / Channel Name / SKU Code / Sale Date / Sales /
+                        Quantity (+ budget, cost, margin, ignored) — one row per customer ×
+                        product × DAY. Rows are grouped by week commencing (Monday) and the
+                        week holding most of the sales is the one read; rows from any other
+                        week are left out and reported in `extra["otherWeeks"]`, with
+                        `extra["weekCommencing"]` and `extra["days"]` (dates present) so the
+                        preview can say which week it is and whether it's complete.
                       Same totals per product, plus each customer's units + £, which
                       `extra` carries ({"layout", "byCust": {code: {cust: [qty, £]}},
                       "customers": {cust: name}, "qtyCol"}) for the channel history.
@@ -2194,9 +2208,10 @@ class Handler(SimpleHTTPRequestHandler):
             warnings.simplefilter("ignore")
             wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
             ws = wb.active
-            code_c = sales_c = qty_c = cust_c = name_c = hdr = None
+            code_c = sales_c = qty_c = cust_c = name_c = date_c = hdr = None
             layout = qty_col = None
             by_cust, customers = {}, {}
+            weeks = {}                                 # daily layout: w/c ISO -> {"out", "by", "rows", "live", "days"}
             for i, row in enumerate(ws.iter_rows(values_only=True)):
                 if hdr is None:
                     lower = [str(c or "").strip().lower() for c in row]
@@ -2209,7 +2224,13 @@ class Handler(SimpleHTTPRequestHandler):
                         code_c, sales_c, qty_c = lower.index("product sku"), lower.index("sales value ty"), lower.index("sales qty ty")
                         cust_c = lower.index("customer code")
                         name_c = lower.index("customer name") if "customer name" in lower else None
-                    elif "cmp_product" and "soh_cusndcode" in lower and "quantity" in lower and "sales" in lower:
+                    elif ("sku code" in lower and "channel code" in lower and "sale date" in lower
+                          and "quantity" in lower and "sales" in lower):
+                        hdr, layout, qty_col = i, "account", "Quantity"
+                        code_c, sales_c, qty_c = lower.index("sku code"), lower.index("sales"), lower.index("quantity")
+                        cust_c, date_c = lower.index("channel code"), lower.index("sale date")
+                        name_c = lower.index("channel name") if "channel name" in lower else None
+                    elif "cmp_product" in lower and "soh_cusndcode" in lower and "quantity" in lower and "sales" in lower:
                         hdr, layout, qty_col = i, "account", "Quantity"
                         code_c, sales_c, qty_c = lower.index("cmp_product"), lower.index("sales"), lower.index("quantity")
                         cust_c = lower.index("soh_cusndcode")
@@ -2224,22 +2245,57 @@ class Handler(SimpleHTTPRequestHandler):
                 cust = (str(row[cust_c] or "").strip() if len(row) > cust_c else "") if layout == "account" else ""
                 if cust == LPLUS_CUSTOMER:
                     v /= LPLUS_VAT_DIV                 # Next L+ is at Next's retail price inc VAT; everything else is ex VAT
-                rec = out.setdefault(code, {"val": 0.0, "qty": 0.0})
+                t_out, t_by = out, by_cust
+                if date_c is not None:                 # daily rows → their week's bucket
+                    dv = row[date_c] if len(row) > date_c else None
+                    if isinstance(dv, datetime):
+                        dv = dv.date()
+                    elif not isinstance(dv, date):
+                        try:
+                            dv = datetime.strptime(str(dv).strip()[:10], "%Y-%m-%d").date()
+                        except ValueError:
+                            try:
+                                dv = datetime.strptime(str(dv).strip()[:10], "%d/%m/%Y").date()
+                            except ValueError:
+                                continue               # no readable date → can't place the row in a week
+                    wc = (dv - timedelta(days=dv.weekday())).isoformat()
+                    b = weeks.setdefault(wc, {"out": {}, "by": {}, "rows": 0, "live": 0, "qty": 0.0, "val": 0.0, "days": set()})
+                    b["rows"] += 1
+                    b["days"].add(dv.isoformat())
+                    b["qty"] += float(qty)
+                    b["val"] += v
+                    if qty or v:
+                        b["live"] += 1
+                    t_out, t_by = b["out"], b["by"]
+                rec = t_out.setdefault(code, {"val": 0.0, "qty": 0.0})
                 rec["qty"] += float(qty)
                 rec["val"] += v
                 if layout == "account":
                     if cust and name_c is not None and len(row) > name_c and row[name_c]:
                         customers.setdefault(cust, str(row[name_c]).strip())
                     if cust and (qty or v):          # the new layout lists every customer, mostly zeros
-                        e = by_cust.setdefault(code, {}).setdefault(cust, [0.0, 0.0])
+                        e = t_by.setdefault(code, {}).setdefault(cust, [0.0, 0.0])
                         e[0] += float(qty)
                         e[1] += v
                 n += 1
             if hdr is None:
                 raise ValueError("Couldn't find a weekly sales header — expected 'Product SKU' / 'Sales TY' / 'Qty TY' "
-                                 "(Weekly Sales), or 'Product SKU' / 'Customer Code' / 'Sales Value TY' / 'Sales Qty TY' "
+                                 "(Weekly Sales), or 'Product SKU' / 'Customer Code' / 'Sales Value TY' / 'Sales Qty TY', "
+                                 "'SKU Code' / 'Channel Code' / 'Sale Date' / 'Sales' / 'Quantity' "
                                  "or 'cmp_product' / 'soh_cusndcode' / 'Sales' / 'Quantity' (Sales by Account).")
-        return out, n, {"layout": layout, "byCust": by_cust, "customers": customers, "qtyCol": qty_col}
+        extra = {"layout": layout, "byCust": by_cust, "customers": customers, "qtyCol": qty_col}
+        if date_c is not None:
+            if not weeks:
+                raise ValueError("No rows with a readable Sale Date in this daily Sales by Account file.")
+            main = max(weeks, key=lambda k: (weeks[k]["live"], weeks[k]["rows"]))
+            out, extra["byCust"] = weeks[main]["out"], weeks[main]["by"]
+            n = weeks[main]["rows"]
+            extra["weekCommencing"] = main
+            extra["days"] = sorted(weeks[main]["days"])
+            extra["otherWeeks"] = [{"weekCommencing": k, "rows": b["rows"], "salesRows": b["live"],
+                                    "qty": round(b["qty"], 2), "val": round(b["val"], 2), "days": sorted(b["days"])}
+                                   for k, b in sorted(weeks.items()) if k != main]
+        return out, n, extra
 
     def parse_wksales(self):
         """Parse an uploaded weekly sales export and return per-SKU sales £. Nothing
@@ -2251,7 +2307,9 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({"ok": False, "error": str(exc)}, 400)
             return
         self.send_json({"ok": True, "sales": sales, "fileRows": count, "layout": extra["layout"],
-                        "byCust": extra["byCust"], "customers": extra["customers"], "qtyCol": extra["qtyCol"]})
+                        "byCust": extra["byCust"], "customers": extra["customers"], "qtyCol": extra["qtyCol"],
+                        "weekCommencing": extra.get("weekCommencing"), "days": extra.get("days"),
+                        "otherWeeks": extra.get("otherWeeks")})
 
     def apply_wksales(self, qs):
         """Write one week's actual sales units (file's 'Qty TY') into the year's

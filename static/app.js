@@ -4562,6 +4562,7 @@ function applyBuyingToMemory(map, years, snapWeek, remove) {
     let touched = false;
     if (rec.status) { s.status = rec.status; touched = true; }
     if (rec.osPurchases != null) { s.os_purchases = rec.osPurchases; touched = true; }
+    if (rec.buyer) { s.buyer = rec.buyer; touched = true; }
     if (rec.stock != null) {
       s.stock_now = rec.stock;                                  // live warehouse stock
       if (snapWeek >= 1 && snapWeek <= WEEKS) {                 // ...and keep it as history
@@ -4786,9 +4787,13 @@ async function wksalesFileChosen(e) {
       const wk = Math.floor(days / 7);                   // the plan week BEFORE the file's date
       if (wk >= 1 && wk <= WEEKS) week = wk;
     }
+    // a daily file carries its own dates: its week commencing decides the week
+    const fileYW = j.weekCommencing ? planYearWeek(j.weekCommencing) : null;
+    if (fileYW && String(fileYW.year) === String(YEAR)) week = fileYW.week;
     if (!week) week = +M.data_week || SETTINGS.current_week || 1;
     WKSALES_PARSED = { map: j.sales || {}, fileRows: j.fileRows, fname: file.name, week,
-      layout: j.layout || 'weekly', byCust: j.byCust || {}, customers: j.customers || {}, qtyCol: j.qtyCol || null };
+      layout: j.layout || 'weekly', byCust: j.byCust || {}, customers: j.customers || {}, qtyCol: j.qtyCol || null,
+      weekCommencing: j.weekCommencing || null, days: j.days || null, otherWeeks: j.otherWeeks || [], fileYW };
     status.textContent = '';
     openWksalesDialog();
   } catch (err) { status.textContent = ''; alert('Read error: ' + err.message); }
@@ -4829,10 +4834,31 @@ function openWksalesDialog() {
     + `on its ASP chip. Each product's closing stock for the week is chained as <b>previous week's closing + arrivals − sales</b> `
     + `(re-uploading a past week re-chains every later week too). Products not in the file keep their existing sales for the `
     + `chosen week (0 for a new week).</p>`
-    + (unmatched.length ? `<details class="muted-note"><summary>${unmatched.length} file code(s) not in the ${esc(YEAR)} plan</summary>${esc(unmatched.join(', '))}</details>` : '');
+    + (unmatched.length ? `<details class="muted-note"><summary>${unmatched.length} file code(s) not in the ${esc(YEAR)} plan</summary>${esc(unmatched.join(', '))}</details>` : '')
+    + wksalesDailyNote(p);
   wksalesWeekNote();
   document.getElementById('wksales-apply').disabled = matched === 0;
   document.getElementById('wksales-dialog').showModal();
+}
+// Daily Sales by Account file: which days it covers, whether the week is complete, and any
+// rows from other weeks that were left out.
+function wksalesDailyNote(p) {
+  if (!p.days || !p.days.length) return '';
+  const dayName = iso => { const [y, m, d] = iso.split('-').map(Number); const t = new Date(Date.UTC(y, m - 1, d));
+    return t.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }); };
+  const first = p.days[0], last = p.days[p.days.length - 1], n = p.days.length;
+  const yw = p.fileYW;
+  const where = yw ? (String(yw.year) === String(YEAR) ? `week ${yw.week}` : `${yw.year} week ${yw.week} — not the ${esc(YEAR)} plan you have open`) : 'a week outside the plan years';
+  let h = `<p class="${n < 7 ? 'gy-alert' : 'muted-note'}"><b>Daily file:</b> ${n} day${n === 1 ? '' : 's'} of sales, ${esc(dayName(first))}`
+    + (n > 1 ? ` – ${esc(dayName(last))}` : '') + ` (w/c ${esc(dayName(p.weekCommencing))}, ${where}).`
+    + (n < 7 ? ` <b>The week isn't complete</b> — applying now replaces that week's actual sales with these ${n} days; `
+      + `re-import the full week once it has closed.` : '') + `</p>`;
+  if (p.otherWeeks && p.otherWeeks.length) {
+    h += `<p class="muted-note">Left out — rows dated in other weeks: ` + p.otherWeeks.map(o =>
+      `w/c ${esc(dayName(o.weekCommencing))} (${o.salesRows} sales row${o.salesRows === 1 ? '' : 's'}, ${Math.round(o.qty).toLocaleString('en-GB')} units, ${fmtGBP(o.val)})`).join('; ')
+      + `. Import a file for that week to include them.</p>`;
+  }
+  return h;
 }
 function wksalesWeekNote() {
   const wk = +document.getElementById('wksales-week').value;
