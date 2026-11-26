@@ -20,7 +20,7 @@ DESK = "\\\\cb-fs1\\folderredirection$\\matthew.gwatkin\\Desktop\\"
 # Next daily sales reports (Charles Bentley_BrandDailySalesYYYYMMDD.xlsx) - only the L+ account A63831 is used;
 # A31780 (drop ship) is already in the weekly sales reports. Days inside a weekly L+ file's range are skipped.
 LP_ACCOUNT, LP_COMMISSION = "A63831", 0.35
-# Stock: the latest "Buying Report dd-mm-yy.xlsx" on the Desktop overrides the Tradeplan's Monday stock
+# Stock + OS Purchases: from the Tradeplan's latest Buying Report import (its newest stock_snap week) - no Desktop file
 BUYING_REPORT_ON = True
 W = 53
 WK1 = date(2025, 12, 29)
@@ -193,42 +193,19 @@ with warnings.catch_warnings():
                 lpd_other[code][0] += num(r[ix["SaleUnits"]]) + num(r[ix["ReturnUnits"]])
                 lpd_other[code][1] += num(r[ix["VATExclusive"]])
 
-# ---- product images: Tradeplan link, or the first white-background 'Product Image' from the PIM list if it's missing/broken ----
-import urllib.request, urllib.parse
-alt_image = {}
-with warnings.catch_warnings():
-    warnings.simplefilter("ignore")
-    for r in list(openpyxl.load_workbook(DESK + "SKU Images List.xlsx", read_only=True, data_only=True).worksheets[0].iter_rows(values_only=True))[1:]:
-        if r[0] and r[2] in ("Product Image", "Lifestyle") and r[6]:
-            # every listed image, product shots first (white background), then lifestyle, each in sequence order
-            alt_image.setdefault(str(r[0]).strip(), []).append((r[2] != "Product Image", int(num(r[1]) or 999), str(r[6]).strip()))
-for _k in alt_image:
-    alt_image[_k].sort()
-
-
-def image_ok(url):
-    try:
-        req = urllib.request.Request(urllib.parse.quote(url, safe=":/%"), headers={"User-Agent": "Mozilla/5.0", "Range": "bytes=0-100"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status < 400 and (resp.headers.get("Content-Type") or "").startswith("image")
-    except Exception:
-        return False
-
-
-# images stored inside the tracker by embed_images.py (from a PIM export) - used first, no web lookup needed
+# ---- product images ----
+# Images are downloaded ONCE, when an image list is imported (the tracker's "Import product images" button, or
+# embed_images.py), and stored in "Embedded images.json". The build only reads that file - no web requests and no
+# image list needed, so rebuilds and Next L+ imports are quick and don't depend on Desktop files. A line with nothing
+# stored falls back to the Tradeplan's own image link, unchecked (the page hides an image that doesn't load).
 EMBEDDED = json.load(open(HERE / "Embedded images.json", encoding="utf-8")) if (HERE / "Embedded images.json").exists() else {}
 
 
 def pick_image(code, url):
-    """An image stored in the tracker, else the Tradeplan link if it loads, else the first image in the
-    SKU Images List export that loads."""
     if code in EMBEDDED:
         return EMBEDDED[code]["data"], "stored in tracker"
-    if url and url.startswith("http") and image_ok(url):
-        return url, "tradeplan"
-    for is_lifestyle, _, alt in alt_image.get(code, []):
-        if alt.startswith("http") and image_ok(alt):
-            return alt, "PIM lifestyle image" if is_lifestyle else "PIM product image"
+    if url and url.startswith("http"):
+        return url, "tradeplan link"
     return "", "missing"
 
 
@@ -253,28 +230,30 @@ def label(x):
     return nice(x).replace(" And ", " and ") if x else ""
 
 
-# ---- live stock + buyer from the latest Buying Report (WEBSA rows) ----
-# Stock = the report's "Stock" column (what the Tradeplan's Buying Report import uses, incl. goods received but
-# not yet put away). Its OS Purchases = what's still outstanding, so POs beyond that have landed and are now in
-# Stock: keep the latest-dated POs up to OS Purchases and drop the earliest, so nothing is counted twice.
-stock_label = f"Monday {(M.get('stock_snap_weeks') or {}).get(str(cur), '')} (Tradeplan)"
-br_files = sorted(Path(DESK).glob("Buying Report ??-??-??.xlsx"),
-                  key=lambda f: date(2000 + int(f.stem[-2:]), int(f.stem[-5:-3]), int(f.stem[-8:-6])))
-br = {}
-if br_files:
-    bf = br_files[-1]
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        rows = list(openpyxl.load_workbook(bf, read_only=True, data_only=True).worksheets[0].iter_rows(values_only=True))
-    hdr = [str(c or "").strip().lower() for c in rows[0]]
-    ci = {k: hdr.index(k) for k in ("product", "location", "stock", "os purchases", "buyer")}
-    for r in rows[1:]:
-        if str(r[ci["location"]] or "").strip().upper() == "WEBSA" and r[ci["product"]]:
-            br[str(r[ci["product"]]).strip()] = dict(stock=num(r[ci["stock"]]), os=num(r[ci["os purchases"]]),
-                                                     buyer=str(r[ci["buyer"]] or "").split(" - ")[0].strip())
-    if BUYING_REPORT_ON:
-        br_day = date(2000 + int(bf.stem[-2:]), int(bf.stem[-5:-3]), int(bf.stem[-8:-6]))
-        stock_label = f"{br_day.strftime('%d/%m/%Y')} ({bf.name})"
+# ---- live stock from the Tradeplan's latest Buying Report import ----
+# The Tradeplan banks each Monday's Buying Report as stock_snap[week] (WEBSA "Stock", incl. goods received but not yet
+# put away) and keeps the report's OS Purchases on each product, so the tracker reads both from there - nothing on the
+# Desktop. OS Purchases = what's still outstanding, so POs beyond that have landed and are now in Stock: keep the
+# latest-dated POs up to OS Purchases and drop the earliest, so nothing is counted twice.
+# A product with no reading in that import keeps its last known stock and is listed in the page's warning.
+_snapw = M.get("stock_snap_weeks") or {}
+BR_WEEK = max((int(k) for k in _snapw if str(k).isdigit()), default=0)
+BR_DATE = _snapw.get(str(BR_WEEK), "")
+br, br_missed = {}, []
+for s in M["skus"]:
+    snap_ = (list(s.get("stock_snap") or []) + [None] * W)[:W]
+    v = snap_[BR_WEEK - 1] if BR_WEEK else None
+    if v is not None:
+        br[s["code"]] = dict(stock=num(v), os=num(s.get("os_purchases")), buyer=s.get("buyer") or "")
+    else:
+        lastw = max((i + 1 for i, x in enumerate(snap_) if x is not None), default=0)
+        br_missed.append(dict(code=s["code"], name=nice(s.get("name")), status=("Removed" if s.get("removed_at") else s.get("status") or ""),
+                              stock=num(s.get("stock_now")), last=lastw, removed=bool(s.get("removed_at"))))
+_brd = date.fromisoformat(BR_DATE) if BR_DATE else None
+stock_label = (f"{_brd.strftime('%d/%m/%Y')} (Buying Report imported into the Tradeplan, W{BR_WEEK})" if _brd
+               else "the Tradeplan's last stock figures (no Buying Report import found)")
+print(f"stock from the Tradeplan's Buying Report import W{BR_WEEK} ({BR_DATE}): {len(br)} products"
+      f" | not on it: {sum(1 for x in br_missed if not x['removed'])} + {sum(1 for x in br_missed if x['removed'])} in the Graveyard")
 
 
 # ---- how each line is measured, from its season ----
@@ -288,9 +267,7 @@ def mode_of(season):
 
 # ---- all Tradeplan lines (graveyard lines are included but hidden in the page unless they hold stock) ----
 skus = list(M["skus"])
-from concurrent.futures import ThreadPoolExecutor
-with ThreadPoolExecutor(16) as ex:
-    images = dict(zip([s["code"] for s in skus], ex.map(lambda s: pick_image(s["code"], s.get("image") or ""), skus)))
+images = {s["code"]: pick_image(s["code"], s.get("image") or "") for s in skus}
 lines = []
 HIST0 = max(1, cur - 26)
 # weekly stock for the chart: the Tradeplan's own snapshots where it has them (from W38, when its Buying Report import
@@ -338,7 +315,8 @@ for s in skus:
     recent = aw > 0 and aww >= cur - 4 and act[aww - 1] >= 3          # latest weekly ASP, if recent and not a one-off
     price = aw if recent else asp
     category = label(p.get("category")) or label(s.get("category")) or "No category"
-    buyer = (br.get(code) or {}).get("buyer") or BUYER_NAMES.get(p.get("buyer"), p.get("buyer")) or "No buyer"
+    # buyer: the Tradeplan's (saved by its Buying Report import), else the PIM export's
+    buyer = s.get("buyer") or BUYER_NAMES.get(p.get("buyer"), p.get("buyer")) or "No buyer"
     img, img_src = images[code]
     lines.append(dict(
         code=code, name=nice(s.get("name")), status=("Removed" if s.get("removed_at") else s.get("status") or ""),
@@ -380,7 +358,7 @@ if BUYING_REPORT_ON and br:
                 {"arrivals": keep_arr, "unbooked": keep_unb, "later": keep_later}[kind].append({**a, "qty": q})
         moved += new_stock != l["stock"]
         l["stock"], l["arrivals"], l["unbooked"], l["later"] = new_stock, keep_arr, keep_unb, keep_later
-    print(f"stock from {br_files[-1].name}: {moved} lines changed, {sum(1 for l in lines if l['code'] not in br)} not on the report")
+    print(f"stock applied: {moved} lines differ from stock_now, {sum(1 for l in lines if l['code'] not in br)} with no reading")
 for l in lines:
     for a in l["arrivals"] + l["unbooked"] + l["later"]:
         a.pop("d", None)
@@ -503,6 +481,10 @@ DATA = dict(
     wk_lab={w: f"W{w}" if w <= 53 else f"W{w - 52} '27" if w <= 105 else f"W{w - 104} '28" for w in range(1, CHART_END + 1)},
     built=date.today().strftime("%d %b %Y").lstrip("0"),
     xmas_sections=SECTIONS, pim_file=PIM_FILE if pim else "",
+    # products with no stock reading in the Tradeplan's latest Buying Report import (shown as a warning in the page)
+    br=dict(week=BR_WEEK, date=BR_DATE, products=len(br),
+            missed=[[x["code"], x["name"], x["status"], x["stock"], x["last"]] for x in br_missed if not x["removed"]],
+            removed=sum(1 for x in br_missed if x["removed"])),
     nm_rates=dict(nm_rates, file=NM_FILE.name if NM_FILE.exists() else ""),
     channels=[dict(code=c, name=(nm_ch.get(c) or {}).get("name") or CS["customers"].get(c, c), type=(nm_ch.get(c) or {}).get("type") or "",
                    rate=ch_rate(c), bcr=(nm_ch.get(c) or {"bcr": True})["bcr"]) for c in sorted(CH_IDX, key=CH_IDX.get)],

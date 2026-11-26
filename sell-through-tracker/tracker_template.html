@@ -18,7 +18,10 @@
   header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 10px 24px; }
   .imp { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 520px; }
   .btn { border: 1px solid var(--pine-2); background: var(--pine); color: #fff; border-radius: 8px; padding: 7px 14px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
-  .btn:hover { background: var(--pine-2); } .btn:disabled { opacity: .6; cursor: progress; }
+  .btn:hover { background: var(--pine-2); }
+  .impbtns { display: flex; gap: 8px; }
+  .btn.alt { background: var(--card); color: var(--pine); }
+  .btn.alt:hover { background: var(--mist); } .btn:disabled { opacity: .6; cursor: progress; }
   .btn:focus-visible { outline: 2px solid var(--pine-2); outline-offset: 2px; }
   .impmsg { font-size: 12px; color: var(--ink-2); text-align: right; line-height: 1.45; }
   .impmsg:empty { display: none; }
@@ -42,6 +45,15 @@
   .impmsg .err { color: var(--critical); } .impmsg .ok { color: var(--great); font-weight: 600; }
   header h1 { margin: 0; font-size: 26px; font-weight: 650; color: var(--pine); letter-spacing: -0.2px; }
   header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  /* products missing from the Tradeplan's latest Buying Report import */
+  .brwarn { margin: 14px 0 0; background: #fdf3e1; border: 1px solid #f0cf8f; border-left: 4px solid var(--warning); border-radius: 10px; padding: 9px 14px; font-size: 13px; color: #6b4a0c; }
+  .brwarn summary { cursor: pointer; font-weight: 600; }
+  .brwarn summary::marker { color: #b5651d; }
+  .brwarn .bwn { font-weight: 400; color: #8a6a2a; }
+  .brwarn table { margin-top: 8px; border-collapse: collapse; font-size: 12.5px; }
+  .brwarn td, .brwarn th { padding: 3px 14px 3px 0; text-align: left; border-bottom: 1px solid #f3e2bd; }
+  .brwarn th { font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: #8a6a2a; }
+  .brwarn td.n { text-align: right; font-variant-numeric: tabular-nums; }
 
   /* filter row */
   .filters { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 20px 0 18px;
@@ -545,12 +557,18 @@
     <div><h1>Tradeplan sell-through tracker</h1>
     <p id="subtitle"></p></div>
     <div class="imp" id="imp">
-      <button type="button" class="btn" id="lpImport" title="Add Next's L+ weekly stock or daily sales reports, then rebuild">Import Next L+ files</button>
+      <div class="impbtns">
+        <button type="button" class="btn alt" id="imgImport" title="Import a PIM image export (SKU Images List): each product's image is downloaded once and stored in the tracker, then it rebuilds. Rebuilds and Next L+ imports never re-download images.">Import product images</button>
+        <button type="button" class="btn" id="lpImport" title="Add Next's L+ weekly stock or daily sales reports, then rebuild">Import Next L+ files</button>
+      </div>
       <input type="file" id="lpFile" accept=".xlsx,.csv" multiple hidden>
+      <input type="file" id="imgFile" accept=".xlsx" hidden>
       <div class="impmsg" id="impMsg"></div>
       <div class="lpcal" id="lpCal" aria-label="Next L+ reports imported, by day"></div>
     </div>
   </header>
+
+  <details class="brwarn" id="brWarn" hidden></details>
 
   <div class="filters" id="filters" role="toolbar" aria-label="Filters">
     <input type="search" id="fQ" placeholder="🔍 Code or name" aria-label="Search product code or name">
@@ -1695,6 +1713,23 @@ const setFh = () => { const r = document.documentElement.style; r.setProperty("-
 setFh(); addEventListener("resize", setFh);
 let qT; document.getElementById("fQ").oninput = e => { clearTimeout(qT); qT = setTimeout(() => { S.q = e.target.value; render(); }, 200); };
 
+// warning: products with no stock reading in the Tradeplan's latest Buying Report import
+(function () {
+  const B = D.br, el = document.getElementById("brWarn");
+  if (!B || !el) return;
+  if (!B.week) {
+    el.innerHTML = `<summary>No Buying Report import found in the Tradeplan - stock is the Tradeplan's last figures.</summary>`;
+    el.hidden = false; return;
+  }
+  if (!B.missed.length) return;
+  const dt = B.date ? new Date(B.date + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";
+  el.innerHTML = `<summary>${B.missed.length} product${B.missed.length > 1 ? "s weren't" : " wasn't"} on the latest Buying Report imported into the Tradeplan`
+    + ` (${esc(dt)}, W${B.week}) <span class="bwn">- showing their last known stock · click to list${B.removed ? ` · ${B.removed} Graveyard line${B.removed > 1 ? "s" : ""} also missing, as expected` : ""}</span></summary>`
+    + `<table><thead><tr><th>Product</th><th>Name</th><th>Status</th><th>Stock used</th><th>Last reading</th></tr></thead><tbody>`
+    + B.missed.map(([c, n, st, k, lw]) => `<tr><td>${esc(c)}</td><td>${esc(n)}</td><td>${esc(st || "-")}</td><td class="n">${f0(k)}</td><td>${lw ? "W" + lw : "none"}</td></tr>`).join("")
+    + `</tbody></table>`;
+  el.hidden = false;
+})();
 document.getElementById("subtitle").textContent =
   `Sell-through, margin and stock outlook for every Tradeplan line, measured by season · ` +
   `Tradeplan sales to W${D.last} · stock at ${D.stock_label} · built ${D.built}`;
@@ -1703,7 +1738,7 @@ document.getElementById("method").innerHTML = `
   <b>Summer</b> lines show the share of this year's stock sold since w/c ${D.wk_dates[1]} and what's carried into next summer: ✓ sold through ≥${Math.round(100 * SUMMER_SOLD)}% · ▼ carry-over ${Math.round(100 * SUMMER_CARRY)}–${Math.round(100 * SUMMER_SOLD)}% · ✕ heavy carry-over &lt;${Math.round(100 * SUMMER_CARRY)}% (sold ÷ sold + stock + due) ·
   <b>Continuity</b> (and no season) lines show weeks of cover = stock & due ÷ average weekly sales over the last 4 weeks (the Tradeplan forecast where nothing sold): ! low &lt;${COVER_LOW} wks · ✓ healthy to ${COVER_HIGH} · △ high to ${COVER_OVER} · ▲ overstocked beyond ${COVER_OVER}. ·
   <b>Sell-through</b> = units sold in the line's season ÷ (units sold + stock in hand). ·
-  <b>Stock</b> = WEBSA "Stock" on the latest Buying Report, ${esc(D.stock_label)} (incl. goods received but not yet available); open POs are capped at the report's OS Purchases, so containers that have landed aren't counted twice. ·
+  <b>Stock</b> = WEBSA "Stock" on the latest Buying Report imported into the Tradeplan, ${esc(D.stock_label)} (incl. goods received but not yet available); open POs are capped at the report's OS Purchases, so containers that have landed aren't counted twice. ·
   <b>Stock & due</b> = stock in hand + open POs booked to arrive by the line's season end (W${D.end}, or ${wl(D.winter_end)} for Winter non-Christmas lines; Qlik delivery date, else UK port ETA; lines with no container booked are flagged, not counted). ·
   <b>Projection</b>: each line's average weekly sales over W${D.last - 1}–W${D.last}, phased on last year's weekly shape for its category (its season, or everything, where the category sold too little last year), capped by stock; lines with no stock or sales in the last two weeks use the Tradeplan forecast. Winter outlook (projected demand ÷ stock & due to season end): ★ sells out before season end (≥110%) · ✓ on track (85–110%) · ▼ behind (50–85%) · ✕ well behind (&lt;50%). ·
   <b>Stock at risk</b> (£ at landed cost) = Winter stock left at season end + Summer stock carried into next summer + Continuity stock beyond ${COVER_HIGH} weeks' cover. ·
@@ -1770,6 +1805,33 @@ function lpCalendar() {
   btn.onclick = () => {
     if (!served) return say(`<span class="err">To import, open the tracker from the <b>Sell-through Tracker</b> shortcut on your Desktop</span> (this copy was opened as a file, so it can't save anything).`);
     inp.click();
+  };
+  // product images: one PIM image export, downloaded and stored once, then a rebuild
+  const ibtn = document.getElementById("imgImport"), iinp = document.getElementById("imgFile");
+  ibtn.onclick = () => {
+    if (!served) return say(`<span class="err">To import, open the tracker from the <b>Sell-through Tracker</b> shortcut on your Desktop</span> (this copy was opened as a file, so it can't save anything).`);
+    iinp.click();
+  };
+  iinp.onchange = async () => {
+    const f = iinp.files[0]; iinp.value = "";
+    if (!f) return;
+    ibtn.disabled = btn.disabled = true;
+    say(`Importing images from ${esc(f.name)} - downloading each product's image once, this can take a minute or two…`);
+    try {
+      const r = await fetch("/api/import-images?name=" + encodeURIComponent(f.name), { method: "POST", body: f });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || "import failed");
+      say(`Images: ${j.added} stored, ${j.unchanged} unchanged${j.failed ? `, ${j.failed} couldn't load` : ""} · rebuilding the tracker…`);
+      const rb = await (await fetch("/api/rebuild", { method: "POST" })).json();
+      if (!rb.ok) throw new Error("images saved, but the rebuild failed: " + (rb.log || [rb.error]).slice(-3).join(" | "));
+      sessionStorage.setItem("lpImportDone", `<span class="ok">Images imported & rebuilt ${esc(rb.built)}</span><br>`
+        + `${j.added} stored, ${j.unchanged} already up to date${j.failed ? `, ${j.failed} couldn't load (${esc(j.failed_codes.slice(0, 6).join(", "))}${j.failed > 6 ? "…" : ""})` : ""}`
+        + ` · ${j.stored} products have an image stored`);
+      location.reload();
+    } catch (e) {
+      ibtn.disabled = btn.disabled = false;
+      say(`<span class="err">${esc(String(e.message || e))}</span>`);
+    }
   };
   inp.onchange = async () => {
     const files = [...inp.files]; inp.value = "";

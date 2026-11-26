@@ -6,6 +6,8 @@ opens http://localhost:8767. "Run Tracker.bat" does the same with a console wind
 
 Imported files are checked (name, and the columns the build reads) and saved in "Next L+ imports\\". A rebuild
 runs build_tracker.py, which also picks up the latest Tradeplan data, Buying Report and PIM export.
+"Import product images" posts a PIM image export (SKU Images List layout) to /api/import-images: its images are
+downloaded once and stored in "Embedded images.json" (embed_images.py) - builds only read that file.
 The Tradeplan app's data is only ever read, never written.
 """
 import io, json, re, subprocess, sys, threading, time, warnings
@@ -27,6 +29,18 @@ KINDS = {   # file name pattern -> columns the build needs
               ["ProductStyle", "SupplierCode", "SaleUnits", "ReturnUnits", "VATExclusive", "SaleValue", "ReturnValue", "SubgroupDescription"]),
 }
 build_lock = threading.Lock()
+image_lock = threading.Lock()
+DATA = HERE.parent / "data"                   # the Tradeplan's data, read only (for which product codes to fetch)
+
+
+def plan_codes():
+    codes = set()
+    for y in sorted(p.name for p in DATA.iterdir() if p.is_dir() and p.name.isdigit()) if DATA.exists() else []:
+        try:
+            codes |= {s["code"] for s in json.loads((DATA / y / "master.json").read_text(encoding="utf-8"))["skus"]}
+        except Exception:
+            pass
+    return codes
 last_seen = time.time()                       # last request, for the idle shutdown
 
 
@@ -142,6 +156,26 @@ class H(BaseHTTPRequestHandler):
             tmp.replace(dest)
             log(f"imported {dest.name} ({n} L+ rows{', replaced' if replaced else ''})")
             return self._send(200, dict(ok=True, name=dest.name, kind=kind, label=label, rows=n, replaced=replaced))
+        if u.path == "/api/import-images":
+            name = Path((parse_qs(u.query).get("name") or [""])[0]).name
+            size = int(self.headers.get("Content-Length") or 0)
+            if not name or size <= 0 or size > MAX_BYTES:
+                return self._send(400, dict(ok=False, error="No file received (or over 30 MB)."))
+            data = self.rfile.read(size)
+            if data[:2] != b"PK":
+                return self._send(400, dict(ok=False, name=name, error=f"'{name}' isn't an Excel .xlsx file."))
+            if not image_lock.acquire(blocking=False):
+                return self._send(409, dict(ok=False, error="An image import is already running."))
+            try:
+                import embed_images
+                res = embed_images.embed(data, name, only=plan_codes() or None, log=log)
+            except ValueError as e:
+                return self._send(400, dict(ok=False, name=name, error=str(e)))
+            except Exception as e:
+                return self._send(500, dict(ok=False, name=name, error=f"Couldn't import images from '{name}': {e}"))
+            finally:
+                image_lock.release()
+            return self._send(200, dict(ok=True, name=name, **res))
         if u.path == "/api/rebuild":
             res = rebuild()
             return self._send(200 if res["ok"] else (409 if res.get("busy") else 500), res)

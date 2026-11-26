@@ -9,12 +9,18 @@ removed, leaving only `Shared\` and a MOVED note. Share copies still go to that 
 - `build_tracker.py` + `tracker_template.html` → `Tradeplan Sell-through Tracker.html` (self-contained; the data is
   embedded as `const D = {...}`). It reads:
   - the Tradeplan data: `../data/2026|2027|2028/master.json` and `channel_sales.json`;
-  - the latest Desktop `Buying Report dd-mm-yy.xlsx`, for stock, buyer and OS Purchases;
+  - stock + OS Purchases from the **Tradeplan's latest Buying Report import** (2026 `stock_snap` at the newest
+    `stock_snap_weeks` week + `os_purchases`) — no Desktop Buying Report. Products with no reading that week keep
+    `stock_now` and are listed in the page's amber warning (`D.br.missed`; Graveyard lines only counted). Buyer = the
+    Tradeplan's `buyer` (saved by its Buying Report import from 26 Nov 2026), else the PIM file's;
   - the Desktop `PIM Product Core Details.xlsx`, for group, category and type;
   - the Next L+ files on the Desktop and in `Next L+ imports/`;
   - `Net Margin Inputs.xlsx` (filled in by the user — **never regenerate it**);
   - `../../promoplan-app/data/products.json`, for RRP and BCR;
-  - `Embedded images.json`;
+  - `Embedded images.json` — the **only** image source at build time (no web checks, no image list). Images are
+    downloaded once per image import: the page's **Import product images** button → `/api/import-images` →
+    `embed_images.embed()` (plan codes only; unchanged top-choice URLs skipped). Lines with nothing stored use the
+    Tradeplan image link unchecked. Rebuilds and Next L+ imports never touch images;
   - `stock_history.py`, for weekly stock before W38, read from the S: drive archive and saved in
     `Stock history.json`.
 - `Sell-through Tracker.pyw`: the desktop app (pywebview window, single instance, AppID
@@ -25,7 +31,7 @@ removed, leaving only `Shared\` and a MOVED note. Share copies still go to that 
   PDF. It writes to the reports `Shared\` folder, where `Open Sell-through Tracker.bat` opens the newest copy in Edge
   app mode. `make_share_app.py` / `share_viewer.pyw` build a PyInstaller .exe, but the company's security software
   blocks new unsigned .exe files, so this isn't in use.
-- `embed_images.py` stores PIM images in the tracker. `make_nm_inputs.py` made the Net Margin Inputs template.
+- `embed_images.py` stores PIM images in the tracker (also runnable from the command line with an export path). `make_nm_inputs.py` made the Net Margin Inputs template.
 
 ## Rules
 - **Data is not in git** (`.gitignore`): the built page, L+ imports, stock history, net margin inputs, embedded images
