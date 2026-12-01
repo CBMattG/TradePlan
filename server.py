@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
 
 import supplier_form
+import product_images
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
@@ -128,7 +129,73 @@ def graveyard_restore(s):
 # Seeded from the daily sales-by-channel exports, then one week per Sales by Account upload.
 # The channel index the screens use (each product's share by customer) is rebuilt from it.
 CHANNEL_SALES = "channel_sales.json"
-BUDGET_UNITS = "budget_units.json"   # weekly budget units per product (global — spans plan years by date)
+BUDGET_UNITS = "budget_units.json"
+PRODUCT_IMAGES = "product_images.json"   # thumbnails embedded from the PIM image export (global, by product code)
+_IMG = {"mtime": None, "store": None, "index": None}
+IMG_JOB = {"state": "idle"}              # the background image import (one at a time)
+
+
+def image_store():
+    """The embedded image store, re-read only when the file changes (an import / a revert)."""
+    path = DATA / PRODUCT_IMAGES
+    try:
+        mt = path.stat().st_mtime
+    except OSError:
+        _IMG.update(mtime=None, store={"images": {}}, index=None)
+        return _IMG["store"]
+    if _IMG["mtime"] != mt or _IMG["store"] is None:
+        _IMG.update(mtime=mt, store=read_json(path, None) or {"images": {}}, index=None)
+    return _IMG["store"]
+
+
+def image_index():
+    """{importedAt, v: {code: version}} — what the client needs to build each product's
+    /api/img URL (the version changes when a product's picture does, so caching is safe)."""
+    store = image_store()
+    if _IMG["index"] is None:
+        _IMG["index"] = {"importedAt": store.get("importedAt"), "source": store.get("source"),
+                         "v": {c: product_images.version(e) for c, e in (store.get("images") or {}).items() if e.get("data")}}
+    return _IMG["index"]
+
+
+def plan_codes():
+    """Every product code in any plan year."""
+    yrs, _ = years_index()
+    codes = set()
+    for y in yrs:
+        m = read_json(DATA / str(y) / "master.json", None) or {}
+        codes |= {s.get("code") for s in m.get("skus") or [] if s.get("code")}
+    return codes
+
+
+def run_image_import(raw, fname):
+    """Background job: pick + download + store the first Product Image of every plan product."""
+    try:
+        cands, lifestyle_only = product_images.read_export(raw)
+        codes = plan_codes()
+        store = image_store()
+        existing = dict(store.get("images") or {})
+        IMG_JOB.update(total=len([c for c in codes if c in cands]), done=0)
+
+        def prog(n, total):
+            IMG_JOB.update(done=n, total=total)
+        done, failed, same = product_images.embed(cands, codes, existing, progress=prog)
+        merged = dict(existing)
+        merged.update(done)
+        new = {"images": merged, "importedAt": datetime.now().isoformat(timespec="seconds"), "source": fname}
+        not_in_file = sorted(c for c in codes if c not in cands and c not in lifestyle_only)
+        no_product_image = sorted(c for c in codes if c in lifestyle_only)
+        with WRITE_LOCK:
+            record_change("upload", "Product images",
+                          f"{len(done)} products from {fname or 'the image export'} ({len(done) - same} downloaded, {same} unchanged)"
+                          + (f" · {len(failed)} wouldn't load" if failed else ""), [PRODUCT_IMAGES])
+            write_atomic(DATA / PRODUCT_IMAGES, json.dumps(new, separators=(",", ":")))
+        IMG_JOB.update(state="done", result={"stored": len(done), "downloaded": len(done) - same, "unchanged": same,
+                                             "failed": failed, "noProductImage": no_product_image,
+                                             "notInFile": len(not_in_file), "planProducts": len(codes),
+                                             "total": len(merged)})
+    except Exception as exc:
+        IMG_JOB.update(state="error", error=str(exc))   # weekly budget units per product (global — spans plan years by date)
 CHANNEL_WINDOW = 52          # weeks of history behind each product's channel mix
 
 
@@ -493,7 +560,28 @@ class Handler(SimpleHTTPRequestHandler):
                 "channelIndex": with_imported_at(DATA / "channel_index.json"),
                 # budget forecast units by w/c date (the Plan's "Budget units" toggle)
                 "budgetUnits": read_json(DATA / BUDGET_UNITS, None),
+                # embedded product thumbnails: which products have one (+ a version for /api/img)
+                "imageIndex": image_index(),
             })
+        elif parsed.path == "/api/image-index":
+            self.send_json(image_index())
+        elif parsed.path == "/api/images-job":
+            self.send_json(dict(IMG_JOB))
+        elif parsed.path == "/api/img":
+            code = (qs.get("code") or [""])[0]
+            entry = (image_store().get("images") or {}).get(code)
+            if not entry or not entry.get("data"):
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body, mime = product_images.decode(entry)
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "max-age=31536000, immutable")   # the URL carries the version
+            self.end_headers()
+            self.wfile.write(body)
         elif parsed.path == "/api/imported-orders":
             ydir, _ = year_dir(qs)
             self.send_json(read_json(ydir / "orders_imported.json", {}))
@@ -801,6 +889,8 @@ class Handler(SimpleHTTPRequestHandler):
             self.parse_containers()
         elif parsed.path == "/api/parse-budget":
             self.parse_budget()
+        elif parsed.path == "/api/parse-images":
+            self.parse_images(parse_qs(parsed.query))
         elif parsed.path == "/api/save-config":
             self.save_config(parse_qs(parsed.query))
         elif parsed.path == "/api/load-config":
@@ -2611,6 +2701,25 @@ class Handler(SimpleHTTPRequestHandler):
             raise ValueError("Couldn't find the 'SKU' header row on the 'Units' tab.")
         return {"weeks": [d.date().isoformat() for _, d in date_cols], "skus": skus, "rows": rows,
                 "total": round(sum(sum(v) for v in skus.values()), 1)}
+
+    def parse_images(self, qs):
+        """Start the product image import in the background (downloading ~500 pictures takes a
+        minute or two — saves must not wait behind it). The client polls /api/images-job."""
+        if IMG_JOB.get("state") == "running":
+            self.send_json({"ok": False, "error": "An image import is already running."}, 409)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            raw = self.rfile.read(length)
+            cands, _ = product_images.read_export(raw)          # fail fast on the wrong file
+        except Exception as exc:
+            self.send_json({"ok": False, "error": str(exc)}, 400)
+            return
+        fname = (qs.get("name") or [""])[0]
+        IMG_JOB.clear()
+        IMG_JOB.update(state="running", done=0, total=0, started=datetime.now().isoformat(timespec="seconds"), fname=fname)
+        threading.Thread(target=run_image_import, args=(raw, fname), daemon=True, name="image-import").start()
+        self.send_json({"ok": True, "products": len(cands)})
 
     def parse_budget(self):
         """Parse + persist the budget forecast units (global, mapped to plan years by date)."""

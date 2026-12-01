@@ -11,6 +11,7 @@ let IMPORTED = {};       // snapshot of Excel-imported orders (for "changed" mar
 let PO_WEBSA = null;     // { pos:{PO#:{supplier,lines:[{code,ordered,delivered,outstanding,due}]}}, codes, rows }
 let PO_CONTAINERS = null;// { dates:{PO#:[{deliveryCB,etaPort,etd,status,container,shipment,supplier}]}, unparsed, truncated, rows }
 let CHANNEL_INDEX = null; // { skus:{code:[{c,r,p}]}, customers:{no:name}, importedAt } — Channel Sales import (global)
+let IMG_INDEX = null;     // { importedAt, source, v:{code:version} } — embedded product thumbnails (File Imports → Product Images)
 let BUDGET = null;        // { weeks:[w/c ISO], skus:{code:[units per week]}, importedAt } — Budget Units import (global)
 let BUDGET_ON = (() => { try { return JSON.parse(localStorage.getItem('tp_budget_on')) === true; } catch { return false; } })();
 let CHANGELOG = [];       // change-log entries (newest first), fetched from /api/changelog
@@ -274,6 +275,49 @@ async function budgetFileChosen(e) {
 Use the “Budget units” switch on the Plan page to see the plan against it.`);
     if (BUDGET_ON) await loadYear(YEAR); else if (currentView === 'plan') renderPlan();
   } catch (err) { status.textContent = ''; alert('Budget upload error: ' + err.message); }
+}
+/* ---- Product images ----
+   Thumbnails are embedded in the Tradeplan's own data by File Imports → Product Images
+   (data/product_images.json, the first 'Product Image' of each product in a PIM export) and
+   served by the app at /api/img — the export and the PIM site are only touched at import.
+   A product without an embedded image falls back to its own image URL (Details dialog). */
+function skuImgSrc(sku) {
+  const v = IMG_INDEX && IMG_INDEX.v && IMG_INDEX.v[sku.code];
+  if (v) return `/api/img?code=${encodeURIComponent(sku.code)}&v=${v}`;
+  const u = String(sku.image || '');
+  return /^https?:\/\//i.test(u) ? u : '';
+}
+async function imagesFileChosen(e) {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const status = document.getElementById('save-status');
+  status.textContent = 'Reading ' + file.name + '…';
+  try {
+    const r = await fetch('/api/parse-images?name=' + encodeURIComponent(file.name), { method: 'POST', body: await file.arrayBuffer() });
+    const j = await r.json();
+    if (!j.ok) { status.textContent = ''; alert('Could not import the images: ' + (j.error || 'unknown')); return; }
+    // the server downloads + shrinks the pictures in the background — follow its progress
+    let job = { state: 'running' };
+    while (job.state === 'running') {
+      await new Promise(res => setTimeout(res, 1000));
+      try { job = await (await fetch('/api/images-job')).json(); } catch { /* keep polling */ }
+      if (job.state === 'running') status.textContent = `Embedding product images… ${job.done || 0} / ${job.total || '?'}`;
+    }
+    if (job.state !== 'done') { status.textContent = ''; alert('Image import failed: ' + (job.error || 'unknown')); return; }
+    IMG_INDEX = await (await fetch('/api/image-index')).json();
+    renderUploadAges();
+    if (currentView === 'plan') rerenderKeepingPlace();
+    const x = job.result || {};
+    status.textContent = `Product images: ${x.stored} embedded`;
+    alert(`Product images embedded from ${file.name}.\n\n`
+      + `${x.stored} product${x.stored === 1 ? '' : 's'} now use their first Product Image `
+      + `(${x.downloaded} downloaded, ${x.unchanged} already stored and unchanged).`
+      + (x.failed && x.failed.length ? `\n${x.failed.length} wouldn't download and keep their previous image: ${x.failed.slice(0, 12).join(', ')}${x.failed.length > 12 ? '…' : ''}` : '')
+      + (x.noProductImage && x.noProductImage.length ? `\n${x.noProductImage.length} only have Lifestyle images in the file and keep their previous image: ${x.noProductImage.slice(0, 12).join(', ')}${x.noProductImage.length > 12 ? '…' : ''}` : '')
+      + (x.notInFile ? `\n${x.notInFile} plan product${x.notInFile === 1 ? ' isn\'t' : 's aren\'t'} in the file and keep their previous image.` : '')
+      + `\n\nThe pictures are stored in the Tradeplan's data — opening the app never reads the file or the PIM site.`);
+  } catch (err) { status.textContent = ''; alert('Image import error: ' + err.message); }
 }
 function computeSku(sku, orderOverride) {
   const mult = SETTINGS.multiplier, cur = SETTINGS.current_week;
@@ -1561,7 +1605,8 @@ function skuRowsHtml(sku, idx) {
     + `<span class="skh-stat"><span class="skh-stat-l">Cover now</span><b class="skh-cover" style="background:${cb.bg};color:${textOnColor(cb.bg)}">${fmt1(coverNow)} wks</b></span>`
     + (propUnits > 0.5 ? `<span class="skh-prop" title="This product has uncommitted proposed rebuy stock">● rebuy ${fmtU(propUnits)}</span>` : '')
     + `</div>`;
-  const img = sku.image ? `<img class="acc-hit" src="${esc(sku.image)}" loading="lazy" onerror="this.remove()" title="Click to expand / collapse this product">` : '';
+  const imgSrc = skuImgSrc(sku);
+  const img = imgSrc ? `<img class="acc-hit" src="${esc(imgSrc)}" loading="lazy" onerror="this.remove()" title="Click to expand / collapse this product">` : '';
   const headCls = (sku.status === 'Not Live' ? 'skuhead notlive' : 'skuhead') + (aspSrc(sku) === 'orig' ? ' asp-stale' : '') + (open ? ' acc-open' : '');
   // YTD-to-most-recent-actual-week (week before current): actual sales £ vs forecast £
   const aw = cur - 1;
@@ -3467,6 +3512,7 @@ const IMPORT_DEFS = [
   { id: 'chanidx', label: 'Sales by Account', input: 'chanidx-file', when: () => (SETTINGS && SETTINGS.sba_updated_at) || (CHANNEL_INDEX && CHANNEL_INDEX.importedAt) || null },
   { id: 'cartons', label: 'Carton Sizes',  input: 'cartons-file',   when: () => (SETTINGS && SETTINGS.cartons_updated_at) || null },
   { id: 'budget', label: 'Budget Units',   input: 'budget-file',     cadence: 'monthly', noAlert: true, when: () => (BUDGET && BUDGET.importedAt) || null },
+  { id: 'images', label: 'Product Images', input: 'images-file',     cadence: 'monthly', noAlert: true, when: () => (IMG_INDEX && IMG_INDEX.importedAt) || null },
 ];
 const IMPORT_DEF = Object.fromEntries(IMPORT_DEFS.map(d => [d.id, d]));
 const DEFAULT_IMPORT_GROUPS = [
@@ -5055,7 +5101,10 @@ function openSkuDialog(id) {
     + skuSelField('status', 'Status', sku.status || 'Live', ['Live', 'Not Live'])
     + skuSelField('npd_year', 'NPD year', String(sku.npd_year || ''), ['', ...YEARS.slice().sort()],
         `<small>${isNpd(sku) ? 'tagged NPD in ' + YEAR : (sku.npd_year ? 'tag applies to ' + sku.npd_year : 'not tagged')}</small>`)
-    + `<label class="ap-wide">Image URL<input type="text" id="sku-image" value="${esc(sku.image || '')}"></label>`;
+    + `<label class="ap-wide">Image URL<input type="text" id="sku-image" value="${esc(sku.image || '')}">`
+    + (IMG_INDEX && IMG_INDEX.v && IMG_INDEX.v[sku.code]
+        ? `<small>Showing the image embedded from the Product Images import — this URL is only used for products without one.</small>` : '')
+    + `</label>`;
   document.getElementById('sku-id-note').innerHTML = `Internal id <code>${esc(sku.id)}</code>`
     + (sku.supplier ? ` · currently under <b>${esc(titleCase(sku.supplier))}</b>` : '')
     + (sku.code_prev ? ` · renamed from <code>${esc(sku.code_prev)}</code>` : '')
@@ -8385,6 +8434,7 @@ async function loadYear(year) {
   PO_WEBSA = data.poWebsa || null;          // global PO ↔ container linking (shared across years)
   CHANNEL_INDEX = data.channelIndex || null;
   BUDGET = data.budgetUnits || null;        // budget units by w/c date (global)
+  IMG_INDEX = data.imageIndex || null;      // embedded product thumbnails (global)
   BUDGET_MAP = null;
   PO_CONTAINERS = data.poContainers || null;
   SETTINGS = Object.assign({
@@ -8566,6 +8616,7 @@ async function init() {
   document.getElementById('buying-apply').addEventListener('click', applyBuyingUpdates);
   document.getElementById('duty-file').addEventListener('change', dutyFileChosen);
   document.getElementById('budget-file').addEventListener('change', budgetFileChosen);
+  document.getElementById('images-file').addEventListener('change', imagesFileChosen);
   document.getElementById('bud-flag').addEventListener('click', toggleBudget);
   document.getElementById('duty-cancel').addEventListener('click', () => document.getElementById('duty-dialog').close());
   document.getElementById('duty-apply').addEventListener('click', applyDutyUpdates);
