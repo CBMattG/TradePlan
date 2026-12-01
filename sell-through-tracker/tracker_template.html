@@ -268,7 +268,7 @@
   @media (max-width: 1100px) { .kpis { grid-template-columns: repeat(3, 1fr); } .panels { grid-template-columns: 1fr; } }
 
   /* ===== TOP-OF-PAGE REFRESH: compact header, one-row sticky filters, visual KPIs, 3-up panels ===== */
-  .wrap { max-width: 1680px; padding: 16px 24px 40px; }
+  .wrap { max-width: 1880px; padding: 16px 24px 40px; }     /* uses a full-HD screen; was 1680px, which left blank margins */
   header { align-items: center; flex-wrap: nowrap; }
   header h1 { font-size: 22px; }
   header p { font-size: 12.5px; margin-top: 2px; }
@@ -459,13 +459,17 @@
   .filters #fBy, .filters #fSort { max-width: 140px; }
   .filters select { max-width: 134px; } .filters input[type=search] { width: 138px; } .filters .ftog { gap: 8px; }
 
-  /* RRP vs the last 4 weeks' average selling price */
-  .tprice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-top: 8px; padding: 6px 9px; border: 1px dashed var(--line); border-radius: 8px; font-size: 12px; color: var(--ink-2); cursor: help; }
+  /* RRP vs the average selling price over the price window (D.p4_weeks: the tile graph's 8 weeks) */
+  .tprice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-top: 8px; padding: 6px 9px; border: 1px dashed var(--line); border-radius: 8px; font-size: 12px; color: var(--ink-2); cursor: pointer; user-select: none; }
+  .tprice:hover { border-color: var(--pine-2); background: var(--mist); }
   .tprice b { color: var(--ink); font-variant-numeric: tabular-nums; }
   .tprice .disc { margin-left: auto; font-weight: 700; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; }
   .tprice .disc.off { background: #fbe3e3; color: var(--berry); } .tprice .disc.full { background: #e3f1e7; color: var(--great); } .tprice .disc.na { background: var(--mist); color: var(--muted); font-weight: 600; }
   body.compact .tprice { padding: 4px 7px; font-size: 11px; margin-top: 6px; gap: 1px 7px; }
-  .wf.pr td:nth-child(2) { width: 42px; } .wf.pr td.dv { width: 46px; text-align: right; font-weight: 600; }
+  .wf.pr td:nth-child(2) { width: 52px; } .wf.pr td:nth-child(3) { width: 70px; } .wf.pr td.dv { width: 56px; text-align: right; font-weight: 600; }
+  .wf.pr td.r { padding-left: 10px; }      /* breathing space between units / price / vs RRP / GM / NM */
+  .wf.pr td.mg { width: 46px; font-variant-numeric: tabular-nums; } .wf.pr td.mg .neg { color: var(--critical); font-weight: 600; }
+  .wf.pr tr.prh td { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; padding-bottom: 2px; border-bottom: 1px solid var(--line); }
 
   /* tile: price row (top) and outlook message (under the figures) - one line each, never wrapping */
   .tile .tprice { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; gap: 0 8px; margin-top: 10px; padding: 7px 10px;
@@ -482,7 +486,7 @@
   .tile .tmsg .ms { display: none; } body.compact .tile .tmsg .ml { display: none; } body.compact .tile .tmsg .ms { display: inline; }
 
   /* product details column: shows the product under the mouse; click a tile to pin it there */
-  .tilewrap { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+  .tilewrap { display: grid; grid-template-columns: minmax(0, 1fr) 430px; gap: 16px; align-items: start; }
   .detail { position: sticky; top: calc(var(--fh, 0px) + var(--nh, 44px) + 12px); margin-top: 18px; max-height: calc(100vh - var(--fh, 0px) - var(--nh, 44px) - 24px); overflow-y: auto;
             background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 14px; font-size: 12.5px;
             box-shadow: 0 8px 24px rgba(20,40,30,.08); scrollbar-width: thin; }
@@ -558,6 +562,7 @@
     <p id="subtitle"></p></div>
     <div class="imp" id="imp">
       <div class="impbtns">
+        <button type="button" class="btn alt" id="reSync" title="Rebuild the tracker from the Tradeplan's latest data (sales, stock, buyers, images, Next L+ files) and reload - your filters, pinned product and place on the page are kept">⟳ Re-sync</button>
         <button type="button" class="btn alt" id="imgImport" title="Import a PIM image export (SKU Images List): each product's image is downloaded once and stored in the tracker, then it rebuilds. Rebuilds and Next L+ imports never re-download images.">Import product images</button>
         <button type="button" class="btn" id="lpImport" title="Add Next's L+ weekly stock or daily sales reports, then rebuild">Import Next L+ files</button>
       </div>
@@ -689,6 +694,16 @@ const ORDER = Object.keys(STATUS).sort((a, b) => STATUS[a].rank - STATUS[b].rank
 const COVER_LOW = 4, COVER_HIGH = 26, COVER_OVER = 52, SUMMER_SOLD = 0.85, SUMMER_CARRY = 0.5;
 const BY = [["group", "Product group"], ["category", "Product category"], ["buyer", "Buyer"], ["season", "Season"], ["range", "Range (Christmas sub-sections)"]];
 const S = { group: "All", category: "All", buyer: "All", supplier: [], season: "All", status: [], lp: true, nl: false, q: "", sort: "outlook", by: "category" };
+// Re-sync: the view saved just before a rebuild-and-reload comes back here, before the filters are built from S
+const RESYNC = (() => {
+  try {
+    const v = JSON.parse(sessionStorage.getItem("tracker_resync_view") || "null");
+    sessionStorage.removeItem("tracker_resync_view");
+    if (!v || !v.S) return null;
+    for (const k of Object.keys(S)) if (k in v.S && typeof v.S[k] === typeof S[k]) S[k] = v.S[k];
+    return v;
+  } catch (e) { return null; }
+})();
 
 const WEEKS = {}; const weeksTo = e => WEEKS[e] || (WEEKS[e] = Array.from({ length: e - D.cur + 1 }, (_, i) => D.cur + i));
 const f0 = n => Math.round(n).toLocaleString("en-GB");
@@ -750,16 +765,31 @@ function calc(l) {
   }
   const left = Math.max(st, 0);
   const ratio = avail > 0 ? dmdTot / avail : null;
-  const gm = l.price > 0 ? (l.price - l.landed) / l.price : null;
-  // last 4 weeks' selling price, all channels (Tradeplan sales by customer account, ex VAT -> inc VAT to compare with RRP)
+  // selling price over the price window (D.p4_weeks, the same 8 weeks as the tile's weekly graph), all channels (Tradeplan sales by customer account, ex VAT -> inc VAT to compare with RRP)
   const VATm = 1 + ((D.nm_rates && D.nm_rates.vat) || 0.2);
-  const p4 = (l.p4 || []).filter(([i, u, x]) => u > 0 && x > 0.2 * u * Math.max(l.price, 1));   // drop fee / adjustment rows
+  const p4 = ((l.p4r && l.p4r[PRANGE]) || l.p4 || []).filter(([i, u, x]) => u > 0 && x > 0.2 * u * Math.max(l.price, 1));   // drop fee / adjustment rows
   const p4u = p4.reduce((a, z) => a + z[1], 0), p4x = p4.reduce((a, z) => a + z[2], 0);
   const asp4 = p4u > 0 ? p4x / p4u * VATm : null, rrp = l.nm && l.nm.rrp > 0 ? l.nm.rrp : null;
   const disc = asp4 && rrp ? 1 - asp4 / rrp : null;
-  // net margin per unit: price − landed − commission & ads − courier − warranty/returns/images (channel mix from the build)
-  const n = l.nm, nmCa = l.price * n.caP + n.caF, nmWr = l.price * n.wrP + n.wrF, nmCr = n.cr;
-  const nmU = l.price - l.landed - nmCa - nmWr - nmCr, nm = l.price > 0 ? nmU / l.price : null;
+  // margins follow the price window too: the window's average selling price ex VAT (else the line's usual price)
+  const pW = p4u > 0 ? p4x / p4u : null, pr = pW || l.price;
+  const gm = pr > 0 ? (pr - l.landed) / pr : null;
+  // net margin per unit: price − landed − commission & ads − courier − warranty/returns/images. Commission & ads and the
+  // courier share use the channels the line sold through in the window (else the season mix from the build); on the RRP
+  // basis (fixed £ per unit) the build's figures stand.
+  const n = l.nm;
+  let caP = n.caP, bshare = n.bshare, winMix = false;
+  if (p4u > 0 && !(n.caF > 0)) {
+    let ca = 0, bu = 0;
+    for (const [i, u, x] of p4) {
+      const ch = D.channels[i] || {}, r = ch.rate != null ? ch.rate : D.nm_rates.default;
+      ca += x * r * (ch.code === "0000007025" ? 1 : VATm);      // rates on inc VAT, Next L+ on its ex-VAT price
+      if (ch.bcr !== false) bu += u;
+    }
+    caP = ca / p4x; bshare = bu / p4u; winMix = true;
+  }
+  const nmCa = pr * caP + n.caF, nmWr = pr * n.wrP + n.wrF, nmCr = (n.crQ != null ? n.crQ : n.cr) * bshare;
+  const nmU = pr - l.landed - nmCa - nmWr - nmCr, nm = pr > 0 ? nmU / pr : null;
   // continuity: weeks of cover on stock + due, at the 4-week rate (or the forecast where it hasn't sold)
   const fcAvg = weeks.slice(0, 4).reduce((a, w) => a + (l.fc[w] || 0), 0) / 4;
   const rate = avg4 > 0 ? avg4 : fcAvg;
@@ -788,8 +818,8 @@ function calc(l) {
     tyly, tyStd: sumW("ty", l.start, D.last), lyStd: sumW("ly", l.start, D.last),
     lyLast: lyU(D.last), lyRest: sumW("ly", D.cur, l.end), hasLy: tyly.some(x => x.ly > 0),
     sold, st: (sold + l.stock) > 0 ? sold / (sold + l.stock) : null, stP, arriving, unbooked, avail, last, avg2, avg4, rate, cover, overUnits,
-    p4, p4u, asp4, rrp, disc, nmCa, nmWr, nmCr, nmU, nm, nmStock: avail * nmU, needAvg: avail / nWeeks, needThis: avail * thisWkShare, usePace, dmdTot, projSold, out, left, ratio, status, gm, atRisk,
-    leftCost: left * l.landed, leftRetail: left * l.price, stockCost: avail * l.landed, stockRetail: avail * l.price,
+    p4, p4u, asp4, rrp, disc, pr, pW, caP, bshare, winMix, nmCa, nmWr, nmCr, nmU, nm, nmStock: avail * nmU, needAvg: avail / nWeeks, needThis: avail * thisWkShare, usePace, dmdTot, projSold, out, left, ratio, status, gm, atRisk,
+    leftCost: left * l.landed, leftRetail: left * pr, stockCost: avail * l.landed, stockRetail: avail * pr,
     short: Math.max(0, dmdTot - avail),
     hist: Array.from({ length: 8 }, (_, i) => ({ w: D.last - 7 + i, tp: l.units[D.last - 7 + i] || 0, lp: lpU(D.last - 7 + i) })),
     projW, lpSold: D.lp_weeks.reduce((a, w) => a + (l.lp[w] || 0), 0) + lpdU, lpThisWk, lpdU, lpdX, lpNet, lpGm,
@@ -857,26 +887,47 @@ function outlookLine(l, c) {
 // one key/value row in the tooltip's table style: label (+ small note) · value · extra
 const kv = (label, value, extra = "", cls = "", note = "") =>
   `<tr class="${cls}"><td>${label}${note ? ` <span class="small">· ${note}</span>` : ""}</td><td class="r">${value}</td><td class="r x">${extra}</td></tr>`;
-// RRP vs the last 4 weeks' average selling price (all channels, inc VAT); hover for the price by channel
-const p4lab = () => `W${D.p4_weeks[0]}–W${D.p4_weeks[1]}`;
+// RRP vs the average selling price over D.p4_weeks (all channels, inc VAT); hover for the price by channel
+// the price window: 4 / 8 / 26 / 52 weeks of sales, cycled by clicking any tile's price chip (remembered)
+const PRANGES = (D.p4_ranges ? Object.keys(D.p4_ranges).map(Number).sort((a, b) => a - b) : [D.p4_weeks[1] - D.p4_weeks[0] + 1]);
+let PRANGE = (() => { try { const v = +localStorage.getItem("tracker_price_range"); return PRANGES.includes(v) ? v : (PRANGES.includes(8) ? 8 : PRANGES[0]); } catch (e) { return PRANGES.includes(8) ? 8 : PRANGES[0]; } })();
+const p4lab = () => { const r = D.p4_ranges && D.p4_ranges[PRANGE]; return r ? `${r[0]}–${r[1]}` : `W${D.p4_weeks[0]}–W${D.p4_weeks[1]}`; };
+const p4n = () => D.p4_ranges ? PRANGE : D.p4_weeks[1] - D.p4_weeks[0] + 1;          // weeks in the price window
+const p4word = () => p4n() === 52 ? "1-yr" : `${p4n()}-wk`;
+function cyclePriceRange() {
+  PRANGE = PRANGES[(PRANGES.indexOf(PRANGE) + 1) % PRANGES.length];
+  try { localStorage.setItem("tracker_price_range", String(PRANGE)); } catch (e) {}
+  render();
+}
 const money2 = n => n >= 999.5 ? "£" + f0(n) : "£" + n.toFixed(2);
 function priceLine(l, c) {
   const rrp = c.rrp ? `RRP <b>${money2(c.rrp)}</b>` : `<span>no RRP</span>`;
-  const asp = c.asp4 ? `4-wk avg <b>${money2(c.asp4)}</b>` : `<span>no sales ${p4lab()}</span>`;
+  const asp = c.asp4 ? `${p4word()} avg <b>${money2(c.asp4)}</b>` : `<span>no sales ${p4lab()}</span>`;
   const d = c.disc == null ? `<span class="disc na">–</span>` : c.disc >= 0.005 ? `<span class="disc off">−${Math.round(100 * c.disc)}%</span>` : `<span class="disc full">${c.disc <= -0.005 ? "+" + Math.round(-100 * c.disc) + "%" : "at RRP"}</span>`;
-  return `<div class="tprice" data-p="${D.lines.indexOf(l)}" title="">${rrp}<span>·</span>${asp}${d}</div>`;
+  return `<div class="tprice" data-p="${D.lines.indexOf(l)}" title="Click to change the weeks: ${PRANGES.map(n => n === 52 ? "1 year" : n + " wks").join(" → ")} (now ${p4lab()})">${rrp}<span>·</span>${asp}${d}</div>`;
 }
 // the price by channel table (hover cards)
 function priceTable(l, c) {
-  if (!c.p4.length) return `<div class="tsec">Selling price · ${p4lab()}</div><div class="small">No sales in the last 4 weeks${c.rrp ? ` · RRP ${money2(c.rrp)}` : ""}</div>`;
+  if (!c.p4.length) return `<div class="tsec">Selling price · ${p4lab()}</div><div class="small">No sales in the last ${p4n()} weeks${c.rrp ? ` · RRP ${money2(c.rrp)}` : ""}</div>`;
   const V = 1 + ((D.nm_rates && D.nm_rates.vat) || 0.2);
   const vs = p => !c.rrp ? "" : (d => `<span class="${d >= 0.005 ? "down" : d <= -0.005 ? "up" : ""}">${d >= 0.005 ? "−" + Math.round(100 * d) + "%" : d <= -0.005 ? "+" + Math.round(-100 * d) + "%" : "RRP"}</span>`)(1 - p / c.rrp);
-  const rows = c.p4.map(([i, u, x]) => { const ch = D.channels[i] || { name: "?", type: "" }, p = x / u * V;
-    return `<tr><td>${esc(chName(ch.name))}${/dsv|drop/i.test(ch.type) ? ' <span class="small">· trade price</span>' : ""}</td><td class="r">${f0(u)}</td><td class="r">${money2(p)}</td><td class="r dv">${vs(p)}</td></tr>`; });
-  return `<div class="tsec">Selling price · ${p4lab()} · inc VAT${c.rrp ? ` · RRP ${money2(c.rrp)}` : ""}</div>
-    <table class="wf pr">${rows.slice(0, 8).join("")}${rows.length > 8 ? `<tr><td colspan="4" class="small">+ ${rows.length - 8} more channels</td></tr>` : ""}
-    <tr class="sub"><td>All channels</td><td class="r">${f0(c.p4u)}</td><td class="r">${money2(c.asp4)}</td><td class="r dv">${vs(c.asp4)}</td></tr></table>
-    <div class="small" style="margin-top:2px">Average price = sales ÷ units for each customer account. DSV accounts buy at trade price, so they show a lower price than the shelf price.</div>`;
+  // each channel's own margins at its own price ex VAT: GM = price − landed; NM also takes off that channel's commission &
+  // ads (rate on the inc-VAT price, Next L+ on ex VAT), warranty / returns / images, and courier where we pay it
+  const n = l.nm, rrpB = n.caF > 0 && n.rrp > 0, crQ = n.crQ != null ? n.crQ : n.cr;
+  const marg = (ch, px) => {
+    if (!(px > 0)) return [null, null];
+    const rate = ch.rate != null ? ch.rate : D.nm_rates.default, lp = ch.code === "0000007025";
+    const ca = rrpB ? n.rrp * rate / (lp ? V : 1) : px * rate * (lp ? 1 : V);
+    const wr = rrpB ? n.wrF : px * n.wrP, cr = ch.bcr === false ? 0 : crQ;
+    return [(px - l.landed) / px, (px - l.landed - ca - wr - cr) / px];
+  };
+  const mp = v => v == null ? "–" : `<span class="${v < 0 ? "neg" : ""}">${pct(v)}</span>`;
+  const rows = c.p4.map(([i, u, x]) => { const ch = D.channels[i] || { name: "?", type: "" }, p = x / u * V, [g, nm] = marg(ch, x / u);
+    return `<tr><td>${esc(chName(ch.name))}${/dsv|drop/i.test(ch.type) ? ' <span class="small" title="DSV accounts buy at trade price">· trade</span>' : ""}</td><td class="r">${f0(u)}</td><td class="r">${money2(p)}</td><td class="r dv">${vs(p)}</td><td class="r mg">${mp(g)}</td><td class="r mg">${mp(nm)}</td></tr>`; });
+  return `<div class="tsec" title="Average price = sales ÷ units for each customer account. DSV accounts buy at trade price, so they show a lower price than the shelf price. GM / NM % of each channel's price ex VAT; NM = after that channel's commission & ads, warranty / returns / images${crQ ? `, and courier (£${crQ.toFixed(2)}) where we pay it` : ""}.">Selling price · ${p4lab()} · inc VAT${c.rrp ? ` · RRP ${money2(c.rrp)}` : ""}</div>
+    <table class="wf pr"><tr class="prh"><td>Channel</td><td class="r">Units</td><td class="r">Price</td><td class="r dv">vs RRP</td><td class="r mg">GM</td><td class="r mg">NM</td></tr>
+    ${rows.slice(0, 8).join("")}${rows.length > 8 ? `<tr><td colspan="6" class="small">+ ${rows.length - 8} more channels</td></tr>` : ""}
+    <tr class="sub"><td>All channels</td><td class="r">${f0(c.p4u)}</td><td class="r">${money2(c.asp4)}</td><td class="r dv">${vs(c.asp4)}</td><td class="r mg">${mp(c.pW ? c.gm : null)}</td><td class="r mg">${mp(c.pW ? c.nm : null)}</td></tr></table>`;
 }
 function tile(r) {
   const { l, c } = r, s = STATUS[c.status];
@@ -885,7 +936,7 @@ function tile(r) {
   const key = l.mode === "clear" ? [c.left >= 0.5 ? gbp(c.leftCost) : "£0", "left " + endShort(l.end)]
     : l.mode === "summer" ? [c.left >= 0.5 ? gbp(c.leftCost) : "£0", "carry-over"]
     : [c.avail ? wks(c.cover).replace(" wks", "") : "–", "weeks cover"];
-  const facts = [[pct(c.st), "sell-through", false, "sell-thru"], [pct(c.gm), "gross margin", false, "GM"], [pct(c.nm), "net margin", c.nm < 0, "NM"],
+  const facts = [[pct(c.st), "sell-through", false, "sell-thru"], [pct(c.gm), `gross margin · ${c.pW ? p4word() : "usual price"}`, false, "GM"], [pct(c.nm), `net margin · ${c.pW ? p4word() : "usual price"}`, c.nm < 0, "NM"],
     [key[0], key[1], false, l.mode === "clear" ? "left " + endShort(l.end).replace("end ", "") : l.mode === "summer" ? "carry-over" : "wks cover"]];
   // outlook rows by measuring mode
   const sold = kv("Sold last week", f0(c.last), "", "", l.mode === "clear" ? `2-wk avg ${f0(c.avg2)}` : `4-wk avg ${f0(c.avg4)}`);
@@ -1324,23 +1375,24 @@ const chName = n => {
 };
 // per-unit margin waterfall, as in the range plan
 function nmTable(l, c, showCh = true) {
-  const n = l.nm, m = v => (v < 0 ? "−" : "") + "£" + Math.abs(v).toFixed(2), pc = v => l.price > 0 ? pct(v / l.price) : "";
+  const n = l.nm, m = v => (v < 0 ? "−" : "") + "£" + Math.abs(v).toFixed(2), P = c.pr, pc = v => P > 0 ? pct(v / P) : "";
   const rows = [
-    ["Selling price ex VAT", l.price, "", ""],
+    ["Selling price ex VAT", P, "", c.pW ? `${p4word()} avg ${p4lab()}` : `${l.price_basis || "usual price"} (no sales ${p4lab()})`],
     ["− landed cost", -l.landed, "", ""],
-    ["Gross margin", l.price - l.landed, "sub", ""],
-    ["− commission & ads", -c.nmCa, "", n.ch.length ? "channel mix" : "default rate"],
-    ["− courier (BCR)", -c.nmCr, "", n.bshare < 0.999 ? `£${n.crQ.toFixed(2)} on ${pct(n.bshare)} of units` : n.crSrc],
+    ["Gross margin", P - l.landed, "sub", ""],
+    ["− commission & ads", -c.nmCa, "", c.winMix ? `channel mix ${p4lab()}` : n.ch.length ? "channel mix this season" : "default rate"],
+    ["− courier (BCR)", -c.nmCr, "", c.bshare < 0.999 ? `£${(n.crQ != null ? n.crQ : n.cr).toFixed(2)} on ${pct(c.bshare)} of units` : n.crSrc],
     ["− warranty / returns / images", -c.nmWr, "", ""],
     ["Net margin", c.nmU, "nmr", ""],
   ];
-  return `<div class="tsec">Margin per unit</div><table class="wf">${rows.map(([a, v, cls, note]) =>
-    `<tr class="${cls}"><td>${a}${note ? ` <span class="small">· ${esc(note)}</span>` : ""}</td><td class="r">${m(v)}</td><td class="r small">${cls || a.startsWith("Sell") ? pc(v) : ""}</td></tr>`).join("")}</table>
-    ${!showCh ? "" : n.ch.length ? `<div class="small" style="margin-top:3px">Sales by channel (commission & ads rate): ${n.ch.map(([nm, sh, r]) => `${esc(chName(nm))} ${pct(sh)} (${pct(r)})`).join(" · ")}</div>` : `<div class="small" style="margin-top:3px">No channel sales yet: default ${pct(D.nm_rates.default)} commission & ads</div>`}`;
+  const chNote = !showCh ? "" : c.winMix ? `<div class="small" style="margin-top:3px">Sales by channel ${p4lab()} (commission & ads rate): ${c.p4.slice(0, 4).map(([i, u, x]) => { const ch = D.channels[i] || {}; return `${esc(chName(ch.name || "?"))} ${pct(x / c.p4.reduce((a, z) => a + z[2], 0))} (${pct(ch.rate != null ? ch.rate : D.nm_rates.default)})`; }).join(" · ")}</div>`
+      : n.ch.length ? `<div class="small" style="margin-top:3px">Sales by channel this season (commission & ads rate): ${n.ch.map(([nm, sh, r]) => `${esc(chName(nm))} ${pct(sh)} (${pct(r)})`).join(" · ")}</div>` : `<div class="small" style="margin-top:3px">No channel sales yet: default ${pct(D.nm_rates.default)} commission & ads</div>`;
+  return `<div class="tsec" title="${esc(chNote.replace(/<[^>]*>/g, ""))}">Margin per unit</div><table class="wf">${rows.map(([a, v, cls, note]) =>
+    `<tr class="${cls}"><td>${a}${note ? ` <span class="small">· ${esc(note)}</span>` : ""}</td><td class="r">${m(v)}</td><td class="r small">${cls || a.startsWith("Sell") ? pc(v) : ""}</td></tr>`).join("")}</table>`;
 }
 function tipHtml(l) {
   const c = calc(l);
-  const facts = [[pct(c.st), "sell-through"], [pct(c.gm), "gross margin"], [pct(c.nm), "net margin"], [c.atRisk >= 1 ? gbp(c.atRisk) : "£0", "at risk"]];
+  const facts = [[pct(c.st), "sell-through"], [pct(c.gm), `gross margin · ${c.pW ? p4word() : "usual price"}`], [pct(c.nm), `net margin · ${c.pW ? p4word() : "usual price"}`], [c.atRisk >= 1 ? gbp(c.atRisk) : "£0", "at risk"]];
   return `<div class="th">${l.image ? `<img src="${esc(l.image)}" alt="" onerror="this.style.display='none'">` : ""}
       <div><div class="tn">${esc(l.name)}</div><div class="small">${esc(l.code)} · ${esc(l.supplier)}</div>
       <div style="margin-top:4px">${chip(c)}</div></div></div>
@@ -1524,7 +1576,7 @@ function bindTips() {
     const i = +el.dataset.i;
     el.onmouseenter = () => { if (PIN == null && SHOWN !== i) showDetail(i); };
     el.onclick = e => {
-      if (e.target.closest("a, button, input, select")) return;
+      if (e.target.closest("a, button, input, select, .tprice")) return;
       PIN = PIN === i ? null : i;
       showDetail(i);
     };
@@ -1672,10 +1724,13 @@ on("fBy", "by"); on("fSort", "sort");
 document.getElementById("fLp").onchange = e => { S.lp = e.target.checked; render(); };
 document.getElementById("fNl").onchange = e => { S.nl = e.target.checked; render(); };
 // compact tiles: remembered between sessions; only changes the layout, so no re-render needed
-const setCompact = on => { document.body.classList.toggle("compact", on); document.getElementById("fCompact").checked = on; try { localStorage.setItem("tracker_compact", on ? "1" : "0"); } catch (e) {} };
+// share copies always open compact: each copy remembers its own choice (key per build date), so switching it off
+// in one copy never carries into the next one; the live tracker keeps a single remembered setting
+const COMPACT_KEY = SHARED ? "tracker_compact_share_" + D.built : "tracker_compact";
+const setCompact = on => { document.body.classList.toggle("compact", on); document.getElementById("fCompact").checked = on; try { localStorage.setItem(COMPACT_KEY, on ? "1" : "0"); } catch (e) {} };
 document.getElementById("fCompact").onchange = e => setCompact(e.target.checked);
 // share copies open in compact view unless the viewer has switched it off; the full app defaults to off
-try { const c = localStorage.getItem("tracker_compact"); setCompact(c == null ? SHARED : c === "1"); } catch (e) { setCompact(SHARED); }
+try { const c = localStorage.getItem(COMPACT_KEY); setCompact(c == null ? SHARED : c === "1"); } catch (e) { setCompact(SHARED); }
 document.getElementById("fReset").onclick = () => {
   Object.assign(S, { group: "All", category: "All", buyer: "All", supplier: [], season: "All", status: [], q: "" });
   document.getElementById("fQ").value = "";
@@ -1806,6 +1861,23 @@ function lpCalendar() {
     if (!served) return say(`<span class="err">To import, open the tracker from the <b>Sell-through Tracker</b> shortcut on your Desktop</span> (this copy was opened as a file, so it can't save anything).`);
     inp.click();
   };
+  // Re-sync: rebuild from the Tradeplan's current data and reload, keeping filters / pinned product / scroll
+  const rbtn = document.getElementById("reSync");
+  rbtn.onclick = async () => {
+    if (!served) return say(`<span class="err">To re-sync, open the tracker from the <b>Sell-through Tracker</b> shortcut on your Desktop</span> (this copy was opened as a file).`);
+    rbtn.disabled = ibtn.disabled = btn.disabled = true;
+    say("Re-syncing with the Tradeplan…");
+    try {
+      const r = await fetch("/api/rebuild", { method: "POST" }), j = await r.json();
+      if (!j.ok) throw new Error(j.busy ? "a rebuild is already running - try again in a moment" : (j.log || [j.error]).slice(-3).join(" | "));
+      sessionStorage.setItem("tracker_resync_view", JSON.stringify({ S, pin: PIN != null ? D.lines[PIN].code : null, y: window.scrollY }));
+      sessionStorage.setItem("lpImportDone", `<span class="ok">Re-synced with the Tradeplan ${esc(j.built)}</span>`);
+      location.reload();
+    } catch (e) {
+      rbtn.disabled = ibtn.disabled = btn.disabled = false;
+      say(`<span class="err">Re-sync failed: ${esc(String(e.message || e))}</span> - still showing the last good version.`);
+    }
+  };
   // product images: one PIM image export, downloaded and stored once, then a rebuild
   const ibtn = document.getElementById("imgImport"), iinp = document.getElementById("imgFile");
   ibtn.onclick = () => {
@@ -1860,7 +1932,25 @@ function lpCalendar() {
     }
   };
 })();
+// Re-sync: put back the search box, sort, toggles and pinned product saved before the reload
+if (RESYNC) {
+  document.getElementById("fQ").value = S.q || "";
+  const fs = document.getElementById("fSort"); if ([...fs.options].some(o => o.value === S.sort)) fs.value = S.sort;
+  document.getElementById("fLp").checked = !!S.lp; document.getElementById("fNl").checked = !!S.nl;
+  if (RESYNC.pin) { const i = D.lines.findIndex(l => l.code === RESYNC.pin); if (i >= 0) PIN = i; }
+}
+// any tile's price chip cycles the price window for every tile (and the hover / pinned price table)
+document.addEventListener("click", e => {
+  const chip = e.target.closest(".tprice");
+  if (!chip) return;
+  e.preventDefault(); e.stopPropagation();
+  cyclePriceRange();
+}, true);
 render();
+if (RESYNC && RESYNC.y) {                    // after the page (and its layout) has settled, so the place matches
+  const back = () => window.scrollTo(0, RESYNC.y);
+  if (document.readyState === "complete") requestAnimationFrame(back); else window.addEventListener("load", () => setTimeout(back, 50));
+}
 </script>
 </body>
 </html>

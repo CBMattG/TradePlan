@@ -199,11 +199,15 @@ with warnings.catch_warnings():
 # image list needed, so rebuilds and Next L+ imports are quick and don't depend on Desktop files. A line with nothing
 # stored falls back to the Tradeplan's own image link, unchecked (the page hides an image that doesn't load).
 EMBEDDED = json.load(open(HERE / "Embedded images.json", encoding="utf-8")) if (HERE / "Embedded images.json").exists() else {}
+# ...and the Tradeplan's own image store (its File Imports -> Product Images, data/product_images.json, read only)
+TP_IMAGES = ((json.load(open(D / "product_images.json", encoding="utf-8")) or {}).get("images") or {}) if (D / "product_images.json").exists() else {}
 
 
 def pick_image(code, url):
     if code in EMBEDDED:
         return EMBEDDED[code]["data"], "stored in tracker"
+    if (TP_IMAGES.get(code) or {}).get("data"):
+        return TP_IMAGES[code]["data"], "stored in Tradeplan"
     if url and url.startswith("http"):
         return url, "tradeplan link"
     return "", "missing"
@@ -460,22 +464,35 @@ for l in lines:
     # this season's sales by channel (units, £ ex VAT) for the channel summary panel
     l["chs"] = [[CH_IDX.setdefault(c, len(CH_IDX)), round(u, 1), round(x, 2)] for c, (u, x) in sorted(mix.items(), key=lambda z: -z[1][1])] if U > 0 else []
 # ---- selling price over the last 4 weeks, by channel (Tradeplan sales by customer account, £ ex VAT) ----
-P4_WEEKS = [f"2026|{w}" for w in range(LAST - 3, LAST + 1)]
+# The tile's price chip cycles through these windows (the pinned card's weekly-sales ranges: 4 wks, 8 wks, 26 wks,
+# 1 year); 8 weeks = the tile's weekly units graph, the default. Weeks before 2026 W1 are 2025 plan weeks (W-n -> 2025
+# W52-n; the channel history starts at 2025 W49).
+PRICE_WEEKS = 8
+PRICE_RANGES = (4, 8, 26, 52)
+wkey = lambda w: f"2026|{w}" if w >= 1 else f"2025|{w + 52}"
+wtag = lambda w: f"W{w}" if w >= 1 else f"W{w + 52} '25"
+P_RANGES = {n: [wkey(w) for w in range(LAST - n + 1, LAST + 1)] for n in PRICE_RANGES}
 for l in lines:
-    agg = defaultdict(lambda: [0.0, 0.0])
-    for k in P4_WEEKS:
-        for c, (u, x) in ((CS["weeks"].get(k) or {}).get(l["code"]) or {}).items():
-            agg[c][0] += u
-            agg[c][1] += x
-    l["p4"] = [[CH_IDX.setdefault(c, len(CH_IDX)), round(u, 1), round(x, 2)]
-               for c, (u, x) in sorted(agg.items(), key=lambda z: -z[1][0]) if u or x]
-print("4-week prices:", sum(1 for l in lines if l["p4"]), "lines with sales in", P4_WEEKS[0], "-", P4_WEEKS[-1])
+    l["p4r"] = {}
+    for n, keys in P_RANGES.items():
+        agg = defaultdict(lambda: [0.0, 0.0])
+        for k in keys:
+            for c, (u, x) in ((CS["weeks"].get(k) or {}).get(l["code"]) or {}).items():
+                agg[c][0] += u
+                agg[c][1] += x
+        l["p4r"][n] = [[CH_IDX.setdefault(c, len(CH_IDX)), round(u, 1), round(x, 2)]
+                       for c, (u, x) in sorted(agg.items(), key=lambda z: -z[1][0]) if u or x]
+    l["p4"] = l["p4r"][PRICE_WEEKS]
+for n, keys in P_RANGES.items():
+    print(f"{n}-week prices:", sum(1 for l in lines if l["p4r"][n]), "lines with sales in", keys[0], "-", keys[-1],
+          "" if all(k in CS["weeks"] for k in keys) else f"({sum(1 for k in keys if k not in CS['weeks'])} weeks not in the channel history)")
 print("net margin:", dict(nm_src), "| RRP basis" if on_rrp else "| selling-price basis",
       f"| BCR quotes {sum(1 for l in lines if l['nm']['crSrc'] == 'BCR quote')} of {len(lines)} | channels on sheet {len(nm_ch)}")
 
 codes = {l["code"] for l in lines}
 DATA = dict(
-    cur=cur, last=LAST, p4_weeks=[LAST - 3, LAST], end=END_WEEK, winter_end=WINTER_END, max_end=MAX_WEEK, chart_end=CHART_END, season_start=SEASON_START, lp_weeks=sorted(LP_FILES),
+    cur=cur, last=LAST, p4_weeks=[LAST - PRICE_WEEKS + 1, LAST],
+    p4_ranges={n: [wtag(LAST - n + 1), wtag(LAST)] for n in PRICE_RANGES}, end=END_WEEK, winter_end=WINTER_END, max_end=MAX_WEEK, chart_end=CHART_END, season_start=SEASON_START, lp_weeks=sorted(LP_FILES),
     stock_date=(M.get("stock_snap_weeks") or {}).get(str(cur), ""), stock_label=stock_label,
     wk_dates={w: wk_start(w).strftime("%d %b %y").lstrip("0") if w > 53 else wk_start(w).strftime("%d %b").lstrip("0") for w in range(1, CHART_END + 1)},
     wk_lab={w: f"W{w}" if w <= 53 else f"W{w - 52} '27" if w <= 105 else f"W{w - 104} '28" for w in range(1, CHART_END + 1)},

@@ -19,8 +19,8 @@ removed, leaving only `Shared\` and a MOVED note. Share copies still go to that 
   - `../../promoplan-app/data/products.json`, for RRP and BCR;
   - `Embedded images.json` — the **only** image source at build time (no web checks, no image list). Images are
     downloaded once per image import: the page's **Import product images** button → `/api/import-images` →
-    `embed_images.embed()` (plan codes only; unchanged top-choice URLs skipped). Lines with nothing stored use the
-    Tradeplan image link unchecked. Rebuilds and Next L+ imports never touch images;
+    `embed_images.embed()` (plan codes only; unchanged top-choice URLs skipped). Next comes the Tradeplan's own store
+    (`../data/product_images.json`, its Product Images import), then the Tradeplan image link unchecked. Rebuilds and Next L+ imports never touch images;
   - `stock_history.py`, for weekly stock before W38, read from the S: drive archive and saved in
     `Stock history.json`.
 - `Sell-through Tracker.pyw`: the desktop app (pywebview window, single instance, AppID
@@ -32,6 +32,15 @@ removed, leaving only `Shared\` and a MOVED note. Share copies still go to that 
   app mode. `make_share_app.py` / `share_viewer.pyw` build a PyInstaller .exe, but the company's security software
   blocks new unsigned .exe files, so this isn't in use.
 - `embed_images.py` stores PIM images in the tracker (also runnable from the command line with an export path). `make_nm_inputs.py` made the Net Margin Inputs template.
+
+- Tile price chip / price-by-channel table: `l.p4r` = channel units + £ for the last 4 / 8 / 26 / 52 weeks
+  (`PRICE_RANGES`, keys back into `2025|49+`), `D.p4_ranges` labels; clicking any chip cycles `PRANGE` for all tiles
+  (localStorage `tracker_price_range`, default 8 = the tile's weekly graph). `l.p4` = the 8-week set.
+  GM% / NM% on tiles + KPIs follow the window (`calc`: `pr` = window avg ex VAT, commission/courier from the window's
+  channel mix); the pinned card's channel table shows each channel's own GM / NM (`priceTable` → `marg`).
+
+- **Re-sync** button (page header): `/api/rebuild` then reload; the view (`S` filters, pinned code, scroll) rides
+  across the reload in sessionStorage `tracker_resync_view` and is restored before the filters are built (`RESYNC`).
 
 ## Rules
 - **Data is not in git** (`.gitignore`): the built page, L+ imports, stock history, net margin inputs, embedded images
