@@ -873,6 +873,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.apply_wksales(parse_qs(parsed.query))
         elif parsed.path == "/api/apply-sku":
             self.apply_sku(parse_qs(parsed.query))
+        elif parsed.path == "/api/parse-pim":
+            self.parse_pim()
+        elif parsed.path == "/api/apply-pim":
+            self.apply_pim(parse_qs(parsed.query))
         elif parsed.path == "/api/parse-tixhi":
             self.parse_tixhi()
         elif parsed.path == "/api/apply-tixhi":
@@ -1683,6 +1687,225 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({"ok": False, "error": str(exc)}, 500)
 
     # ---- bulk carton dimensions from the Tradeplan "TIxHI" sheet ----
+    # ---- PIM product export: cartons (CARTONS tab) + Ti / Hi / Full Pallet Qty / Pallet Type (PRODUCT_CORE) ----
+    # The PIM's pallet types group into the warehouse capacity pools the Tradeplan measures
+    # (Settings → Capacity & weeks). A type not listed here keeps the product's current pool.
+    PIM_POOL = {"STD_WHITE": "Pallet", "STD_CHEP": "Pallet", "EUR_WHITE": "Pallet",
+                "SM_STILLAGE": "Stillage", "LG_STILLAGE": "Stillage", "CAGE": "Stillage",
+                "OVERSIZE": "Large Pallet"}
+
+    @staticmethod
+    def aggregate_pim(raw):
+        """Read a PIM product export → {code: {only the fields the export actually has}}:
+          cartons  — from CARTONS: the 'Outer' cartons (pack = their 'Per') where a product has
+                     them; a 'Single Product' box listed beside an 'Inner' (no Outer) is the outer,
+                     pack = the Inner's Per / Full Pallet Qty ÷ (Ti x Hi) — when a full pallet of it as
+                     one unit couldn't physically fit (see below); else its
+                     'Single Product' boxes, repeated once per unit of the
+                     Purchase Pack Size so the set covers `pack` units (the Tradeplan's carton
+                     model: CBM = Σ volume ÷ pack; the largest box sets the pallet fit).
+                     'Inner' cartons sit inside an outer and are ignored; '-' = no cartons set.
+          pack     — Purchase Pack Size (order multiples) — or the outer's Per.
+          ti, hi, fpq — Ti, Hi, Full Pallet Qty (units per space); 0 / blank = not set.
+          pim      — Pallet Type (STD_WHITE, LG_STILLAGE, OVERSIZE…).
+        A value that is blank / 0 in the export is simply absent, so the Tradeplan keeps its own."""
+        import io
+        import warnings
+        import openpyxl
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        names = {n.strip().upper(): n for n in wb.sheetnames}
+        if "PRODUCT_CORE" not in names or "CARTONS" not in names:
+            raise ValueError("This isn't a PIM product export — it needs the PRODUCT_CORE and CARTONS tabs.")
+
+        def num(v):
+            try:
+                f = float(v)
+                return f if f == f else None
+            except (TypeError, ValueError):
+                return None
+
+        def table(sheet):
+            rows = wb[names[sheet]].iter_rows(values_only=True)
+            head = [str(c or "").strip().lower() for c in (next(rows, None) or [])]
+            return head, rows
+
+        h, rows = table("PRODUCT_CORE")
+        need = ["product code", "pallet type", "full pallet qty", "ti", "hi"]
+        miss = [k for k in need if k not in h]
+        if miss:
+            raise ValueError("PRODUCT_CORE is missing: " + ", ".join(miss))
+        ix = {k: h.index(k) for k in h if k}
+        core = {}
+        for r in rows:
+            if not r or ix["product code"] >= len(r):
+                continue
+            code = str(r[ix["product code"]] or "").strip()
+            if not code:
+                continue
+            g = lambda k: r[ix[k]] if k in ix and ix[k] < len(r) else None
+            rec = {}
+            pt = str(g("pallet type") or "").strip().upper()
+            if pt:
+                rec["pim"] = pt
+            fpq, ti, hi = num(g("full pallet qty")), num(g("ti")), num(g("hi"))
+            if fpq and fpq > 0:
+                rec["fpq"] = fpq
+                if ti and ti > 0:
+                    rec["ti"] = ti
+                if hi and hi > 0:
+                    rec["hi"] = hi
+            pack = num(g("purchase pack size"))
+            if pack and pack >= 1:
+                rec["pack"] = int(round(pack))
+            core[code] = rec
+
+        h, rows = table("CARTONS")
+        need = ["sku", "carton length", "carton width", "carton height", "carton type", "per"]
+        miss = [k for k in need if k not in h]
+        if miss:
+            raise ValueError("CARTONS is missing: " + ", ".join(miss))
+        ix = {k: h.index(k) for k in h if k}
+        boxes = {}
+        for r in rows:
+            if not r or not r[ix["sku"]]:
+                continue
+            code = str(r[ix["sku"]]).strip()
+            l, w, hh = num(r[ix["carton length"]]), num(r[ix["carton width"]]), num(r[ix["carton height"]])
+            kind = str(r[ix["carton type"]] or "").strip().lower()
+            if not (l and w and hh and l > 0 and w > 0 and hh > 0) or kind not in ("outer", "single product", "inner"):
+                continue
+            box = {"l": round(l, 2), "w": round(w, 2), "h": round(hh, 2)}
+            kg = num(r[ix["carton weight"]]) if "carton weight" in ix else None
+            if kg and kg > 0:
+                box["kg"] = round(kg, 3)
+            per = num(r[ix["per"]]) or 1
+            boxes.setdefault(code, []).append((kind, max(1, int(round(per))), box))
+
+        for code, bx in boxes.items():
+            rec = core.setdefault(code, {})
+            outers = [(p_, b) for k, p_, b in bx if k == "outer"]
+            singles = [b for k, _, b in bx if k == "single product"]
+            inners = [p_ for k, p_, _ in bx if k == "inner"]
+            # Which box holds how many units is not always typed right in the PIM: a pack carton can
+            # be typed "Single Product" (or an Outer with Per 1). The PIM's own pallet maths says how
+            # many units a box would hold if Ti x Hi counted it — n = Full Pallet Qty / (Ti x Hi), or
+            # an Inner's Per — and the pallet's volume decides: if a full pallet of the box as ONE unit
+            # couldn't physically fit (FPQ x box volume > ~2 m3 a pallet, 3.2 m3 a stillage / large
+            # pallet), the box is the n-unit pack carton. (BBQ cover: 300 x 0.036 m3 = 10.6 m3 → a
+            # 10-pack; a smaller cover: 200 x 0.004 = 0.85 m3 → one cover a box, as listed.)
+            n = None
+            if rec.get("fpq") and rec.get("ti") and rec.get("hi"):
+                n = rec["fpq"] / (rec["ti"] * rec["hi"])
+                n = int(round(n)) if abs(n - round(n)) < 0.01 and round(n) >= 2 else None
+            if not n and inners:
+                n = max(inners) if max(inners) >= 2 else None
+            cap = 2.0 if Handler.PIM_POOL.get(rec.get("pim"), "Pallet") == "Pallet" else 3.2
+
+            def too_big_as_unit(set_boxes):
+                vol = sum(b["l"] * b["w"] * b["h"] for b in set_boxes) / 1e6
+                return bool(rec.get("fpq")) and rec["fpq"] * vol > cap
+            if outers:
+                rec["cartons"] = [dict(b) for _, b in outers]
+                rec["pack"] = outers[0][0]
+                if rec["pack"] == 1 and n and too_big_as_unit([b for _, b in outers]):
+                    rec["pack"] = n
+            elif n and singles and too_big_as_unit(singles):
+                rec["cartons"] = [dict(b) for b in singles]
+                rec["pack"] = n
+            elif singles:
+                pack = int(rec.get("pack") or 1)
+                reps = max(1, min(pack, 40))            # sanity cap
+                rec["cartons"] = [dict(b) for _ in range(reps) for b in singles]
+                rec["pack"] = reps
+        return {c: r for c, r in core.items() if r}
+
+    def parse_pim(self):
+        """Parse a PIM product export — preview only, nothing written."""
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            data = self.aggregate_pim(self.rfile.read(length))
+        except Exception as exc:
+            self.send_json({"ok": False, "error": str(exc)}, 400)
+            return
+        types = {}
+        for r in data.values():
+            if r.get("pim"):
+                types[r["pim"]] = types.get(r["pim"], 0) + 1
+        self.send_json({"ok": True, "pim": data, "products": len(data), "palletTypes": types,
+                        "pools": self.PIM_POOL})
+
+    def apply_pim(self, qs):
+        """Write the PIM export's carton sizes / pack / Ti / Hi / Full Pallet Qty / pallet type into
+        master.json for the given years, by code. Only fields the export holds are written (blank /
+        0 keeps the Tradeplan's value). Cartons also re-derive CBM per unit (Σ volume ÷ pack,
+        cbm_src='calc', as the carton editor does); Full Pallet Qty becomes the units per space
+        (fpq_src='pim'); the pallet type is kept as `pim_pallet` and sets the capacity pool
+        (`pallet_type`) — Racking stays Racking within the pallet pool. One revertable change."""
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(length)) if length else {}
+            src = body.get("pim") or {}
+            yrs, _ = years_index()
+            targets = [str(y) for y in (body.get("years") or []) if str(y) in yrs]
+            if not targets or not src:
+                self.send_json({"ok": False, "error": "Nothing to apply."}, 400)
+                return
+            record_change("upload", "PIM product data", "cartons, pack, Ti/Hi, full pallet qty, pallet type · " + ", ".join(targets),
+                          [f"{y}/master.json" for y in targets])
+            stats = {}
+            for y in targets:
+                mpath = DATA / y / "master.json"
+                master = read_json(mpath, None)
+                if not master:
+                    continue
+                st = {"products": 0, "cartons": 0, "cbm": 0, "fpq": 0, "pool": 0, "pim": 0}
+                for sku in master["skus"]:
+                    rec = src.get(str(sku.get("code", "")).strip())
+                    if not rec:
+                        continue
+                    st["products"] += 1
+                    cartons = [c for c in (rec.get("cartons") or []) if c.get("l") and c.get("w") and c.get("h")]
+                    if cartons:
+                        sku["cartons"] = [{k: float(v) for k, v in c.items() if k in ("l", "w", "h", "kg")} for c in cartons]
+                        sku["cartons_src"] = "pim"
+                        st["cartons"] += 1
+                        pack = max(1, int(rec.get("pack") or 1))
+                        sku["pack_size"] = pack
+                        vol = sum(c["l"] * c["w"] * c["h"] for c in sku["cartons"])
+                        cbm = round(vol / 1e6 / pack, 4)
+                        if abs((sku.get("cbm") or 0) - cbm) > 1e-4:
+                            st["cbm"] += 1
+                            sku["cbm_prev"] = sku.get("cbm")
+                        sku["cbm"] = cbm
+                        sku["cbm_src"] = "calc"
+                    elif rec.get("pack"):
+                        sku["pack_size"] = max(1, int(rec["pack"]))
+                    if rec.get("fpq"):
+                        if abs((sku.get("fpq") or 0) - float(rec["fpq"])) > 1e-9:
+                            st["fpq"] += 1
+                        sku["fpq"] = float(rec["fpq"])
+                        sku["fpq_src"] = "pim"
+                    for k in ("ti", "hi"):
+                        if rec.get(k):
+                            sku[k] = float(rec[k])
+                    pt = rec.get("pim")
+                    if pt:
+                        sku["pim_pallet"] = pt
+                        st["pim"] += 1
+                        pool = self.PIM_POOL.get(pt)
+                        if pool:
+                            new = "Racking" if (pool == "Pallet" and sku.get("pallet_type") == "Racking") else pool
+                            if sku.get("pallet_type") != new:
+                                st["pool"] += 1
+                            sku["pallet_type"] = new
+                write_atomic(mpath, json.dumps(master))
+                stats[y] = st
+            self.send_json({"ok": True, "years": targets, "stats": stats})
+        except Exception as exc:
+            self.send_json({"ok": False, "error": str(exc)}, 500)
+
     @staticmethod
     def aggregate_tixhi(raw):
         """Read the Tradeplan 'TIxHI' sheet → per-code carton dimensions + pack size.

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>2026 Tradeplan</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css?v=140">
+<link rel="stylesheet" href="style.css?v=144">
 <script>
   // Apply the saved colour theme before first paint to avoid a flash of the wrong theme.
   try { var t = localStorage.getItem('tp-theme'); if (t === 'dark') document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) {}
@@ -308,6 +308,7 @@
       <input type="file" id="duty-file" accept=".xlsx" hidden>
       <input type="file" id="budget-file" accept=".xlsx" hidden>
       <input type="file" id="images-file" accept=".xlsx" hidden>
+      <input type="file" id="pim-file" accept=".xlsx" hidden>
       <input type="file" id="wksales-file" accept=".xlsx" hidden>
       <input type="file" id="chanidx-file" accept=".xlsx" hidden>
       <input type="file" id="cartons-file" accept=".xlsx" hidden>
@@ -740,6 +741,6 @@
   <div class="dialog-actions"><span class="spacer"></span><button type="button" id="revert-cancel">Cancel</button></div>
 </dialog>
 
-<script src="app.js?v=197"></script>
+<script src="app.js?v=204"></script>
 </body>
 </html>

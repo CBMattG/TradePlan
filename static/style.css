@@ -2107,3 +2107,48 @@ a, .flat a { color: var(--pine-2); }
 [data-theme="dark"] .sup-card .sc-total { color: color-mix(in srgb, var(--c) 45%, #ffffff); }
 [data-theme="dark"] .sup-card { border-top-color: color-mix(in srgb, var(--c) 70%, #ffffff); }
 [data-theme="dark"] .sup-card .spark rect:not(.spk-cur) { filter: brightness(1.9) saturate(.85); }
+
+/* ---------------- Warehouse: spaces by PIM pallet type ---------------- */
+.wh-pim-wrap { margin: 14px 0 6px; }
+.wh-pim-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.wh-pim { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.wh-pim-col { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.wh-pim-t { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-weight: 650; color: var(--pine, var(--text));
+  margin-bottom: 6px; font-size: 13px; }
+.wh-pim-t span { font-weight: 400; color: var(--dim); font-size: 11.5px; }
+.wh-pim-t span b { color: var(--text); }
+.wh-pim-nocap { color: #b07a10; font-weight: 600; }
+.wh-pim-row { display: grid; grid-template-columns: minmax(0, 150px) 1fr 84px; align-items: center; gap: 8px; font-size: 12px; padding: 2px 0; }
+.wh-pim-row .wpr-k { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.wh-pim-row.none .wpr-k { color: var(--dim); font-weight: 400; font-style: italic; }
+.wh-pim-row b { text-align: right; font-variant-numeric: tabular-nums; }
+.wpr-bar { height: 10px; background: var(--track, #e3eae6); border-radius: 3px; overflow: hidden; }
+.wpr-bar i { display: block; height: 100%; border-radius: 3px; background: var(--pine-2, #2e5545); }
+.wpr-bar i.p-large { background: #e8892b; }
+.wpr-bar i.p-still { background: #9e2a3a; }
+@media (max-width: 1200px) { .wh-pim { grid-template-columns: 1fr; } }
+/* pool progress to 100% capacity, and each type's share of it */
+.wpr-pool { height: 8px; background: var(--track, #e3eae6); border-radius: 4px; overflow: hidden; margin: 0 0 8px; }
+.wpr-pool i { display: block; height: 100%; border-radius: 4px; background: var(--pine-2, #2e5545); }
+.wpr-pool i.p-large { background: #e8892b; }
+.wpr-pool i.p-still { background: #9e2a3a; }
+.wpr-pool i.over { background: repeating-linear-gradient(45deg, var(--bad), var(--bad) 6px, #e8655a 6px, #e8655a 12px); }
+.wpr-over { color: var(--bad) !important; }
+.wpr-pc { font-weight: 400; color: var(--dim); font-size: 11px; margin-left: 4px; }
+
+
+/* ---- Warehouse headline tiles (one per capacity pool, styled like "Spaces by pallet type") ---- */
+.wh-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.wh-kpi { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--pine-2, #2e5545);
+  border-radius: 10px; padding: 10px 14px 12px; }
+.wh-kpi.k-large { border-left-color: #e8892b; }
+.wh-kpi.k-still { border-left-color: #9e2a3a; }
+.wk-t { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-weight: 650; font-size: 13px;
+  color: var(--pine, var(--text)); }
+.wk-t span { font-weight: 400; color: var(--dim); font-size: 11.5px; white-space: nowrap; }
+.wk-v { display: flex; align-items: baseline; gap: 10px; margin: 4px 0 8px; }
+.wk-v b { font-size: 26px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--text); }
+.wk-v b.over { color: var(--bad); }
+.wk-v span { font-size: 12px; color: var(--dim); }
+.wh-kpi .wpr-pool { margin: 0; }
+@media (max-width: 900px) { .wh-kpis { grid-template-columns: 1fr; } }

@@ -287,6 +287,65 @@ function skuImgSrc(sku) {
   const u = String(sku.image || '');
   return /^https?:\/\//i.test(u) ? u : '';
 }
+/* ---- PIM product data (File Imports → PIM Product Data) ----
+   The PIM export's CARTONS + PRODUCT_CORE tabs: carton sizes / weights, pack size, Ti, Hi,
+   Full Pallet Qty and Pallet Type. The PIM is the master — any value it holds replaces the
+   Tradeplan's (hand-entered ones too); blank / 0 keeps what the Tradeplan has. Its pallet type
+   (STD_WHITE, LG_STILLAGE, OVERSIZE…) is kept as sku.pim_pallet and decides which capacity
+   pool the product counts in (PIM_POOL server-side); Warehouse Capacity breaks the spaces
+   down by it. Applied to every plan year. */
+async function pimFileChosen(e) {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const status = document.getElementById('save-status');
+  status.textContent = 'Reading ' + file.name + '…';
+  try {
+    const r = await fetch('/api/parse-pim', { method: 'POST', body: await file.arrayBuffer() });
+    const j = await r.json();
+    if (!j.ok) { status.textContent = ''; alert('Could not read the PIM export: ' + (j.error || 'unknown')); return; }
+    const pim = j.pim || {}, pools = j.pools || {};
+    // the year being traded and every year after it — history (e.g. 2025) keeps its figures
+    const nowYW = planYearWeek(arrTodayIso());
+    const yrs = YEARS.filter(y => +y >= +(nowYW ? nowYW.year : YEAR));
+    // preview against the year on screen
+    let matched = 0, cart = 0, fpqCh = 0, poolCh = 0, typed = 0;
+    for (const s of M.skus) {
+      const rec = pim[s.code]; if (!rec) continue;
+      matched++;
+      if (rec.cartons) cart++;
+      if (rec.fpq && Math.round(+s.fpq || 0) !== Math.round(rec.fpq)) fpqCh++;
+      if (rec.pim) {
+        typed++;
+        const pool = pools[rec.pim];
+        const now = (pool === 'Pallet' && s.pallet_type === 'Racking') ? 'Racking' : pool;
+        if (pool && now !== s.pallet_type) poolCh++;
+      }
+    }
+    const types = Object.entries(j.palletTypes || {}).sort((a, b) => b[1] - a[1]).map(([t, n]) => `${t} ${n}`).join(' · ');
+    status.textContent = '';
+    if (!confirm(`PIM export: ${j.products} products · pallet types ${types}.\n\n`
+      + `${YEAR}: ${matched} of ${M.skus.length} products are in it —\n`
+      + `  · ${cart} get the PIM's carton sizes (CBM per unit recalculated from them)\n`
+      + `  · ${fpqCh} change units per space (Full Pallet Qty)\n`
+      + `  · ${typed} take the PIM pallet type, ${poolCh} of them moving capacity pool\n`
+      + `  (Pallets & racking = STD_WHITE / STD_CHEP / EUR_WHITE · Stillages = SM_STILLAGE / LG_STILLAGE / CAGE · Large pallets = OVERSIZE)\n\n`
+      + `Values the PIM leaves blank or 0 keep the Tradeplan's. Applies to ${yrs.join(', ')} (earlier years keep their history); it can be undone from History.\n\nApply?`)) return;
+    status.textContent = 'Applying PIM product data…';
+    if (saveTimer) await saveNow();
+    const a = await (await fetch('/api/apply-pim', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ years: yrs, pim }) })).json();
+    if (!a.ok) { status.textContent = ''; alert('PIM update failed: ' + (a.error || 'unknown')); return; }
+    SETTINGS.pim_updated_at = new Date().toISOString(); markDirty();
+    await loadYear(YEAR);            // re-read every product's new cartons / CBM / space figures
+    renderUploadAges();
+    const st = (a.stats || {})[YEAR] || {};
+    status.textContent = 'PIM product data applied';
+    alert(`PIM product data applied to ${(a.years || []).join(', ')}.\n\n${YEAR}: ${st.products || 0} products updated — `
+      + `${st.cartons || 0} carton sets (${st.cbm || 0} CBM changes), ${st.fpq || 0} units-per-space changes, `
+      + `${st.pim || 0} pallet types (${st.pool || 0} moved capacity pool).\n\nWarehouse Capacity now breaks the space down by PIM pallet type.`);
+  } catch (err) { status.textContent = ''; alert('PIM import error: ' + err.message); }
+}
 async function imagesFileChosen(e) {
   const file = e.target.files[0];
   e.target.value = '';
@@ -3097,8 +3156,13 @@ function whSelectedIds() {
 }
 // Weekly space series for a subset (null = all). Mirrors the computeAll maths exactly,
 // so the unfiltered result equals AGG.g.
+// The PIM pallet type a product's spaces are filed under on the Warehouse page — its PIM
+// type, else "<pool> (no PIM type)" so the breakdown still adds up to the pool totals.
+function whPimKey(sku) { return sku.pim_pallet || `${sku.pallet_type || 'Pallet'} · no PIM type`; }
+const WH_POOL_OF = t => t === 'Stillage' ? 'still' : t === 'Large Pallet' ? 'large' : 'pal';
 function whSeries(ids) {
   const pallet = zeros(), racking = zeros(), stillage = zeros(), largePallet = zeros();
+  const byPim = {}, pimPool = {};
   let products = 0;
   for (const sku of M.skus) {
     if (!whHolds(sku)) continue;
@@ -3107,7 +3171,13 @@ function whSeries(ids) {
     products++;
     const tgt = sku.pallet_type === 'Stillage' ? stillage : sku.pallet_type === 'Racking' ? racking
               : sku.pallet_type === 'Large Pallet' ? largePallet : pallet;
-    for (let w = 0; w < WEEKS; w++) tgt[w] += Math.ceil(r.stock[w] / sku.fpq);
+    const k = whPimKey(sku);
+    if (!byPim[k]) { byPim[k] = zeros(); pimPool[k] = WH_POOL_OF(sku.pallet_type); }
+    for (let w = 0; w < WEEKS; w++) {
+      const sp = Math.ceil(r.stock[w] / sku.fpq);
+      tgt[w] += sp;
+      byPim[k][w] += sp;
+    }
   }
   const cap = SETTINGS.capacities || {};
   const rackTotal = (+cap.racking_websa || 0) + (+cap.racking_express || 0) + (+cap.racking_refit || 0);
@@ -3117,7 +3187,7 @@ function whSeries(ids) {
   const largeTotal = +cap.large_pallet || 0;
   const largeUse = largePallet.map(v => largeTotal > 0 ? v / largeTotal : 0);
   const peakRack = Math.max(...rackUse), peakStill = Math.max(...stillUse), peakLarge = Math.max(...largeUse);
-  return { pallet, racking, stillage, largePallet, rackUse, stillUse, largeUse, rackTotal, stillTotal, largeTotal, products,
+  return { pallet, racking, stillage, largePallet, rackUse, stillUse, largeUse, rackTotal, stillTotal, largeTotal, products, byPim, pimPool,
            peakRack, peakRackWk: rackUse.indexOf(peakRack) + 1,
            peakStill, peakStillWk: stillUse.indexOf(peakStill) + 1,
            peakLarge, peakLargeWk: largeUse.indexOf(peakLarge) + 1 };
@@ -3160,6 +3230,60 @@ function whColShell(side, title, ph) {
     <div id="wh-rows-${side}"></div>
   </div>`;
 }
+let WH_LAST = null;                 // the series last drawn (whole warehouse or the selection)
+// PIM types in pool order (pallets & racking → large pallets → stillages), biggest first,
+// with the "no PIM type" remainder last in each pool.
+function whPimOrder(s) {
+  const rank = { pal: 0, large: 1, still: 2 };
+  const peak = k => Math.max(0, ...s.byPim[k]);
+  return Object.keys(s.byPim).filter(k => peak(k) > 0).sort((a, b) =>
+    (rank[s.pimPool[a]] - rank[s.pimPool[b]]) || (a.includes('no PIM') - b.includes('no PIM')) || peak(b) - peak(a));
+}
+// The "Spaces by pallet type" panel: each capacity pool for week `wk`, its total against
+// capacity, and a bar per PIM pallet type.
+function whDrawPim(s, wk) {
+  const box = document.getElementById('wh-pim'); if (!box || !s) return;
+  const w = Math.max(1, Math.min(WEEKS, wk || 1)) - 1;
+  const pools = [['pal', 'Pallets & racking', s.rackTotal], ['large', 'Large pallets', s.largeTotal], ['still', 'Stillages', s.stillTotal]];
+  box.innerHTML = pools.map(([pool, title, cap]) => {
+    const keys = whPimOrder(s).filter(k => s.pimPool[k] === pool);
+    const tot = keys.reduce((a, k) => a + (s.byPim[k][w] || 0), 0);
+    // every bar measures against the pool's capacity (100% = full), so the three pools read
+    // alike; with no capacity set they fall back to the largest type in the pool
+    const scale = cap > 0 ? cap : Math.max(1, ...keys.map(k => s.byPim[k][w] || 0));
+    const pct = cap > 0 ? tot / cap * 100 : null;
+    const capTxt = cap > 0 ? `${fmtU(tot)} of ${fmtU(cap)} · <b class="${pct > 100 ? 'wpr-over' : ''}">${Math.round(pct)}%</b>` : `${fmtU(tot)} spaces · <span class="wh-pim-nocap">capacity not set</span>`;
+    const poolBar = cap > 0
+      ? `<div class="wpr-pool" title="${fmtU(tot)} of ${fmtU(cap)} spaces (${Math.round(pct)}%)"><i class="p-${pool}${pct > 100 ? ' over' : ''}" style="width:${Math.min(100, pct).toFixed(1)}%"></i></div>` : '';
+    const rows = keys.map(k => {
+      const v = s.byPim[k][w] || 0;
+      const share = cap > 0 ? ` <span class="wpr-pc">${Math.round(v / cap * 100)}%</span>` : '';
+      return `<div class="wh-pim-row${k.includes('no PIM') ? ' none' : ''}"><span class="wpr-k">${esc(k)}</span>`
+        + `<span class="wpr-bar" title="${cap > 0 ? `${fmtU(v)} of the ${fmtU(cap)} ${esc(title.toLowerCase())} capacity` : ''}"><i class="p-${pool}" style="width:${Math.min(100, v / scale * 100).toFixed(1)}%"></i></span><b>${fmtU(v)}${share}</b></div>`;
+    }).join('') || '<div class="muted-note">No products in this pool.</div>';
+    return `<div class="wh-pim-col"><div class="wh-pim-t">${title}<span>${capTxt}</span></div>${poolBar}${rows}</div>`;
+  }).join('');
+  const lbl = document.getElementById('wh-pim-week');
+  if (lbl) lbl.textContent = `week ${w + 1} · w/c ${weekDate(w + 1)}`;
+}
+// Headline tiles, one per capacity pool, in the same panel style as "Spaces by pallet type":
+// the pool's peak use with a bar to 100%, and its spaces against capacity in that week.
+// (Copied in static/wh_share.html — keep the two alike.)
+function whKpiHtml(s) {
+  const tile = (pool, title, spaces, cap, wk) => {
+    const pk = Math.max(0, ...spaces), w = cap > 0 ? wk : spaces.indexOf(pk) + 1;
+    const at = spaces[w - 1] || 0, pct = cap > 0 ? at / cap * 100 : null, over = pct > 100;
+    return `<div class="wh-kpi k-${pool}">
+      <div class="wk-t">${title}<span>peak W${w} · w/c ${weekDate(w)}</span></div>
+      <div class="wk-v"><b class="${over ? 'over' : ''}">${cap > 0 ? Math.round(pct) + '%' : fmtU(at) || '0'}</b>
+        <span>${cap > 0 ? `${fmtU(at)} of ${fmtU(cap)} spaces` : 'spaces · capacity not set'}</span></div>
+      ${cap > 0 ? `<div class="wpr-pool"><i class="p-${pool}${over ? ' over' : ''}" style="width:${Math.min(100, pct).toFixed(1)}%"></i></div>` : '<div class="wpr-pool"></div>'}
+    </div>`;
+  };
+  return tile('pal', 'Pallets &amp; racking', s.pallet.map((p, w) => p + s.racking[w]), s.rackTotal, s.peakRackWk)
+       + tile('large', 'Large pallets', s.largePallet, s.largeTotal, s.peakLargeWk)
+       + tile('still', 'Stillages', s.stillage, s.stillTotal, s.peakStillWk);
+}
 function renderWarehouse() {
   const cap = SETTINGS.capacities || {};
   const g = AGG.g;
@@ -3178,12 +3302,17 @@ function renderWarehouse() {
     <span class="lg-hint">Hover to follow · click to hold a week</span></div>`;
   const main = document.getElementById('main');
   main.innerHTML = `
-    <div class="cards" id="wh-cards"></div>
+    <div class="wh-kpis" id="wh-cards"></div>
     <div class="sum-grand">
       <div class="sum-sec-title" id="wh-chart-title">Warehouse space utilisation — ${YEAR}</div>
       <div id="wh-banner"></div>
       <div id="wh-chart"></div>
       ${legend}
+    </div>
+    <div class="wh-pim-wrap">
+      <div class="wh-pim-head"><h2 class="sect" style="margin:0">Spaces by pallet type</h2>
+        <span class="wh-follow" id="wh-pim-week"></span></div>
+      <div id="wh-pim" class="wh-pim"></div>
     </div>
     <div class="wh-head">
       <h2 class="sect" style="margin:0">Most space-demanding products</h2>
@@ -3191,13 +3320,12 @@ function renderWarehouse() {
       <label class="wh-npd" title="Show only products tagged NPD for ${YEAR}"><input type="checkbox" id="wh-npd"${WH_NPD ? ' checked' : ''}> <b>NPD</b> only</label>
       <label class="wh-wk">Week <select id="wh-week">${weekOpts}</select></label>
       <button type="button" id="wh-export-cartons" class="wh-export" title="Export every product's carton sizes, storage type and maximum load quantity to Excel">Export carton data</button>
+      <button type="button" id="wh-share" class="wh-export" title="Save this page as a single HTML file to share — every year's graph, the week-by-week leaderboards and a PIM import, no Tradeplan needed to open it">Share page</button>
     </div>
     <div id="wh-lists" class="wh-lists">
       ${whColShell('pal', 'Pallets, large pallets &amp; racking', 'search code / product / supplier…')}
       ${whColShell('still', 'Stillages', 'search code / product / supplier…')}
     </div>
-    <h2 class="sect" id="wh-table-title">Weekly capacity totals — ${YEAR}</h2>
-    <div id="wh-table"></div>
     <div style="height:30px"></div>`;
 
   const sel = document.getElementById('wh-week');
@@ -3209,15 +3337,7 @@ function renderWarehouse() {
       { rackUse: s.rackUse, stillUse: s.stillUse, pallet: s.pallet, racking: s.racking, stillage: s.stillage,
         largePallet: s.largePallet, largeUse: s.largeUse, largeTotal: s.largeTotal },
       { h: 150, pin: WH_PIN });
-    document.getElementById('wh-cards').innerHTML = [
-      [(s.peakRack * 100).toFixed(0) + '%', 'Peak pallet/racking use (W' + s.peakRackWk + ')'],
-      [s.largeTotal > 0 ? (s.peakLarge * 100).toFixed(0) + '%' : '—', s.largeTotal > 0 ? 'Peak large pallet use (W' + s.peakLargeWk + ')' : 'Large pallet use (no capacity set)'],
-      [(s.peakStill * 100).toFixed(0) + '%', 'Peak stillage use (W' + s.peakStillWk + ')'],
-      // peak spaces with the capacity alongside — six cards keep to one row
-      [Math.round(Math.max(0, ...s.pallet)).toLocaleString(), `Peak pallet spaces · of ${Math.round(s.rackTotal).toLocaleString()} racking`],
-      [Math.round(Math.max(0, ...s.largePallet)).toLocaleString(), s.largeTotal > 0 ? `Peak large pallet spaces · of ${Math.round(s.largeTotal).toLocaleString()}` : 'Peak large pallet spaces · capacity not set'],
-      [Math.round(Math.max(0, ...s.stillage)).toLocaleString(), `Peak stillage spaces · of ${Math.round(s.stillTotal).toLocaleString()}`],
-    ].map(([v, l]) => `<div class="card"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+    document.getElementById('wh-cards').innerHTML = whKpiHtml(s);
     const terms = ['pal', 'still'].filter(k => whQuery(k)).map(k => `“${esc(WH_FIND[k].trim())}”`);
     if (WH_NPD) terms.unshift(`<b>NPD ${YEAR}</b>`);
     const npdNote = (WH_NPD && s.products === 0)
@@ -3228,17 +3348,7 @@ function renderWarehouse() {
       : '';
     document.getElementById('wh-chart-title').textContent =
       `Warehouse space utilisation — ${YEAR}${ids ? ' · selection' : ''}`;
-    document.getElementById('wh-table-title').textContent =
-      `Weekly capacity totals — ${YEAR}${ids ? ' · selection' : ''}`;
-    document.getElementById('wh-table').innerHTML = weeklyTable([
-      ['Pallet spaces', s.pallet, fmtU],
-      ['Racking spaces', s.racking, fmtU],
-      ['Large pallet spaces', s.largePallet, fmtU],
-      ['Stillage spaces', s.stillage, fmtU],
-      ['Pallet/racking use', s.rackUse, fmtPct],
-      ['Large pallet use', s.largeUse, fmtPct],
-      ['Stillage use', s.stillUse, fmtPct],
-    ]);
+    WH_LAST = s;
     const clr = document.getElementById('wh-sel-clear');
     if (clr) clr.addEventListener('click', () => {
       WH_FIND.pal = ''; WH_FIND.still = ''; WH_NPD = false;
@@ -3248,8 +3358,9 @@ function renderWarehouse() {
       drawView(); drawRows();
     });
   };
-  // ---- the two leaderboards, for WH_WEEK ----
+  // ---- the two leaderboards + the pallet-type breakdown, for WH_WEEK ----
   const drawRows = () => {
+    whDrawPim(WH_LAST, WH_WEEK);
     for (const [side, cls] of [['pal', 'wh-bar-pal'], ['still', 'wh-bar-still']]) {
       const arr = whRank(WH_WEEK, side);
       document.getElementById(`wh-rows-${side}`).innerHTML = whRowsHtml(arr, cls, !!whQuery(side));
@@ -3292,6 +3403,7 @@ function renderWarehouse() {
     });
   }
   document.getElementById('wh-export-cartons').addEventListener('click', exportCartons);
+  document.getElementById('wh-share').addEventListener('click', exportWarehouseShare);
   document.getElementById('wh-npd').addEventListener('change', e => {
     WH_NPD = e.target.checked;
     drawView(); drawRows();
@@ -3304,6 +3416,103 @@ function renderWarehouse() {
   }));
   drawView();
   drawRows();
+}
+
+/* ---- shareable Warehouse page: one self-contained HTML file (static/wh_share.html) ----
+   Carries each year's weekly closing stock per product (what the graph is built from) plus
+   the storage fields — so the copy redraws exactly like this page and can re-run the space
+   maths after a PIM import (spaces = ceil(stock / units per space), pooled by pallet type). */
+function whShareSkus(stockOf) {
+  const out = [];
+  for (const sku of M.skus) {
+    const st = stockOf(sku) || [];
+    let stock = st.map(v => Math.max(0, Math.round(v || 0)));
+    // every live product is carried (the page's Excel export lists them all); one that never
+    // holds stock takes no space, so its weekly array is left out (null) to keep the file small
+    if (!stock.some(v => v > 0)) { if (isRemoved(sku)) continue; stock = null; }
+    out.push({ code: sku.code, name: sku.name || '', supplier: sku.supplier || '', status: sku.status || '', pallet_type: sku.pallet_type || '',
+      pim_pallet: sku.pim_pallet || '', fpq: +sku.fpq || 0, fpq_src: sku.fpq_src || '', npd: isNpd(sku),
+      ti: +sku.ti || 0, hi: +sku.hi || 0, pack: +sku.pack_size || 0, cbm: +sku.cbm || 0, load_basis: sku.load_basis || '',
+      cartons: (sku.cartons || []).map(c => ({ l: +c.l || 0, w: +c.w || 0, h: +c.h || 0, kg: +c.kg || 0 })), stock });
+  }
+  return out;
+}
+function whShareYearRec(skus) {
+  return { week1_start: M.week1_start, weeks: WEEKS, capacities: Object.assign({}, SETTINGS.capacities || {}), skus };
+}
+// Another year, computed in a sandbox exactly as computeLyAgg does (globals restored after).
+async function whShareOtherYear(year) {
+  let data;
+  try { data = await (await fetch('/api/data?year=' + encodeURIComponent(year))).json(); } catch { return null; }
+  if (!data || data.error || !data.master) return null;
+  await chainFromPriorYear(data, year, 1);
+  const snap = { YEAR, M, ORDERS, SETTINGS, MODELED, CALIB, RES, RESC, AGG, PROPOSED, skuById, supByName };
+  const profSnap = new Map(PROFILE_CACHE);
+  try {
+    YEAR = String(year);
+    M = data.master;
+    ORDERS = data.orders || {};
+    SETTINGS = Object.assign({ multiplier: M.multiplier || 1, container_cbm: M.container_cbm || 68, capacities: M.capacities, cover_bands: defaultCoverBands() }, data.settings || {});
+    if (!SETTINGS.capacities) SETTINGS.capacities = M.capacities;
+    if (!SETTINGS.cover_bands || !SETTINGS.cover_bands.length) SETTINGS.cover_bands = defaultCoverBands();
+    SETTINGS.seasonality = migrateSeasonality(Object.assign({ useWeather: true, weatherStrength: 0.5, lat: 52.77, lon: -1.21, locationName: 'Loughborough, UK', ownShapeWeight: 0.6, byYear: undefined }, SETTINGS.seasonality || {}));
+    SETTINGS.rebuy = Object.assign({ mode: 'full', maxWait: 4, suppliers: null, coverTarget: REBUY_TARGET, coverBySeason: {}, peakBoost: 0, oneProductSuppliers: [], seasonalCutoff: 0.40, partialCbm: 28 }, SETTINGS.rebuy || {});
+    const cwby = SETTINGS.current_week_by_year || {};
+    const dateWk = highlightWeek();                       // the year holding today tracks the live week, as loadYear does
+    SETTINGS.current_week = dateWk ? Math.min(dateWk, M.data_week || dateWk) : (cwby[YEAR] || M.data_week || isoWeek(new Date()));
+    skuById = new Map(); supByName = new Map(); MODELED = new Map(); CALIB = null; PROPOSED = null; PROFILE_CACHE.clear();
+    for (const sku of M.skus) { skuById.set(sku.id, sku); if (!ORDERS[sku.id]) ORDERS[sku.id] = zeros(); }
+    for (const s of M.suppliers) supByName.set(s.name, s);
+    restoreProposed(data.proposed || {});
+    buildModeledForecasts();
+    // committed orders only — the Warehouse page reads RES, which leaves proposed rebuys out
+    return whShareYearRec(whShareSkus(sku => computeSku(sku).stock));
+  } catch (e) { console.error(e); return null; }
+  finally {
+    YEAR = snap.YEAR; M = snap.M; ORDERS = snap.ORDERS; SETTINGS = snap.SETTINGS; MODELED = snap.MODELED;
+    CALIB = snap.CALIB; RES = snap.RES; RESC = snap.RESC; AGG = snap.AGG; PROPOSED = snap.PROPOSED; skuById = snap.skuById; supByName = snap.supByName;
+    PROFILE_CACHE.clear(); for (const [k, v] of profSnap) PROFILE_CACHE.set(k, v);
+  }
+}
+async function exportWarehouseShare() {
+  const btn = document.getElementById('wh-share');
+  const status = document.getElementById('save-status');
+  if (btn) { btn.disabled = true; btn.textContent = 'Building…'; }
+  try {
+    const years = {};
+    for (const y of YEARS) {
+      if (status) status.textContent = `Share page: working out ${y}…`;
+      const rec = y === YEAR ? whShareYearRec(whShareSkus(sku => (RES.get(sku.id) || {}).stock))
+                             : await whShareOtherYear(y);
+      if (rec) years[y] = rec;
+    }
+    const [tpl, css] = await Promise.all([
+      fetch('wh_share.html?v=' + Date.now()).then(r => { if (!r.ok) throw new Error('template ' + r.status); return r.text(); }),
+      fetch('style.css?v=' + Date.now()).then(r => r.text())]);
+    const now = new Date();
+    const data = { built: now.toISOString(), year: YEAR, basis: budgetActive() ? 'budget' : 'plan',
+                   theme: currentTheme(), pools: { STD_WHITE: 'Pallet', STD_CHEP: 'Pallet', EUR_WHITE: 'Pallet',
+                     SM_STILLAGE: 'Stillage', LG_STILLAGE: 'Stillage', CAGE: 'Stillage', OVERSIZE: 'Large Pallet' },
+                   // space sizes for the share page's "Recalculate storage from cartons"
+                   settings: { pallet_dims: palletDims(), large_pallet_dims: largePalletDims(), stillage_dims: stillageDims() },
+                   years, pim: null };
+    const json = JSON.stringify(data).replace(/</g, '\\u003c');
+    const html = tpl.replace('/*__TRADEPLAN_CSS__*/', () => css.replace(/<\/style/gi, '<\\/style'))
+                    .replace('"__WH_DATA__"', () => json);
+    const blob = new Blob([html], { type: 'text/html' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = `${String(now.getDate()).padStart(2, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getFullYear()).slice(2)}`;
+    a.href = url; a.download = `Warehouse Capacity ${stamp}.html`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    if (status) status.textContent = `Share page saved (${Object.keys(years).join(', ')})`;
+  } catch (e) {
+    if (status) status.textContent = 'Share page failed!';
+    alert('Could not build the share page: ' + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Share page'; }
+  }
 }
 
 /* ---------------- seasonality apply / weather ---------------- */
@@ -3512,6 +3721,7 @@ const IMPORT_DEFS = [
   { id: 'chanidx', label: 'Sales by Account', input: 'chanidx-file', when: () => (SETTINGS && SETTINGS.sba_updated_at) || (CHANNEL_INDEX && CHANNEL_INDEX.importedAt) || null },
   { id: 'cartons', label: 'Carton Sizes',  input: 'cartons-file',   when: () => (SETTINGS && SETTINGS.cartons_updated_at) || null },
   { id: 'budget', label: 'Budget Units',   input: 'budget-file',     cadence: 'monthly', noAlert: true, when: () => (BUDGET && BUDGET.importedAt) || null },
+  { id: 'pim',    label: 'PIM Product Data', input: 'pim-file',      cadence: 'monthly', noAlert: true, when: () => (SETTINGS && SETTINGS.pim_updated_at) || null },
   { id: 'images', label: 'Product Images', input: 'images-file',     cadence: 'monthly', noAlert: true, when: () => (IMG_INDEX && IMG_INDEX.importedAt) || null },
 ];
 const IMPORT_DEF = Object.fromEntries(IMPORT_DEFS.map(d => [d.id, d]));
@@ -3851,6 +4061,8 @@ async function recalcStorageFromCartons() {
       const cartons = cartonList(sku).filter(c => +c.l > 0 && +c.w > 0 && +c.h > 0);
       if (!cartons.length) continue;
       tally.withCartons++;
+      if (sku.fpq_src === 'pim') { tally.pim = (tally.pim || 0) + 1; continue; }   // the PIM's Full Pallet Qty is the master
+
       const m = cartonMetrics(cartons, sku.pack_size || 1);
       if (m.oversize) { tally.oversize++; continue; }          // needs a hand-entered qty — leave it
       const type = cartonStorageType(m, sku), qty = cartonLoadQty(m, sku.load_basis !== 'volume');
@@ -5060,7 +5272,7 @@ function rerenderKeepingPlace() {
    untouched cost never gets re-stamped 'manual'. Code + id are the keys every import
    matches on, so they are shown read-only. */
 let SKU_EDIT = null;   // { id, code, weekly:[53], weekly0:[53] }
-const SKU_SRC_LABEL = { manual: 'manual', upload: 'import', import: 'import', calc: 'from cartons', orig: 'original import', sellthrough: 'sell-through plan (pinned)' };
+const SKU_SRC_LABEL = { manual: 'manual', upload: 'import', import: 'import', calc: 'from cartons', orig: 'original import', sellthrough: 'sell-through plan (pinned)', pim: 'PIM export' };
 function srcPill(src, extra) {
   const s = src || 'orig';
   const cls = (s === 'manual' || s === 'sellthrough') ? 's-manual' : s === 'calc' ? 's-calc' : s === 'orig' ? 's-orig' : 's-import';
@@ -5190,6 +5402,8 @@ function openSkuDialog(id) {
       return `${srcPill('import', list)} Buying Report free stock, one reading per week`;
     })()],
     ['Cartons', nC ? srcPill(sku.cartons_src || 'manual', `${nC} box${nC > 1 ? 'es' : ''}`) : '—'],
+    ['PIM pallet type', sku.pim_pallet ? `${esc(sku.pim_pallet)} · counts as ${esc(sku.pallet_type || '—')}` : '—'],
+    ['Ti × Hi', (+sku.ti > 0 && +sku.hi > 0) ? `${+sku.ti} × ${+sku.hi}${+sku.fpq ? ` · ${fmtU(sku.fpq)} per space` : ''}` : '—'],
     ['Loading basis', sku.load_basis === 'volume' ? 'carton volume' : (sku.load_basis === 'weight' ? 'weight-limited' : '—')],
     ['Previous CBM', sku.cbm_prev != null ? (+sku.cbm_prev).toFixed(4) : '—'],
     ['Weekly ASP (last upload)', sku.asp_wk != null ? fmtGBP(sku.asp_wk) : '—'],
@@ -5268,9 +5482,18 @@ function skuFcTotals(setAnnual) {
   const was = SKU_EDIT.weekly0.reduce((a, b) => a + b, 0);
   if (setAnnual) document.getElementById('sku-fc-annual').value = Math.round(tot);
   const d = tot - was;
+  // In a re-modelling forecast mode (Seasonality / Target) a typed weekly forecast is only the
+  // model's anchor unless the product is pinned — so editing the weeks ticks "use as typed"
+  // (once; a deliberate untick is respected). Otherwise the edit saves but never shows.
+  const pin = document.getElementById('sku-fc-pin');
+  if (pin && !pin.dataset.wired) { pin.dataset.wired = '1'; pin.addEventListener('change', () => { SKU_EDIT.pinTouched = true; skuFcTotals(); }); }
+  const edited = SKU_EDIT.weekly.some((v, w) => Math.abs(v - SKU_EDIT.weekly0[w]) > 0.0005);
+  if (pin && edited && !pin.checked && !SKU_EDIT.pinTouched && !SKU_EDIT.autoPinned) { pin.checked = true; SKU_EDIT.autoPinned = true; }
   document.getElementById('sku-fc-note').innerHTML =
     `Total <b>${fmtU(tot)}</b> units/year · peak <b>${fmtU(Math.max(0, ...SKU_EDIT.weekly))}</b> in W${SKU_EDIT.weekly.indexOf(Math.max(...SKU_EDIT.weekly)) + 1}`
-    + (Math.abs(d) > 0.5 ? ` · <b class="${d > 0 ? 'c-up' : 'c-down'}">${d > 0 ? '+' : '−'}${fmtU(Math.abs(d))}</b> vs the stored ${fmtU(was)}` : ' · unchanged');
+    + (Math.abs(d) > 0.5 ? ` · <b class="${d > 0 ? 'c-up' : 'c-down'}">${d > 0 ? '+' : '−'}${fmtU(Math.abs(d))}</b> vs the stored ${fmtU(was)}` : ' · unchanged')
+    + (pin && edited ? (pin.checked ? ` · <b>pinned</b> — saved as typed, the ${seasonModeFor(YEAR) === 'target' ? 'Target' : 'Seasonality'} model leaves it alone`
+                                    : ` · <b class="c-down">not pinned</b> — the ${seasonModeFor(YEAR) === 'target' ? 'Target' : 'Seasonality'} model will re-shape these numbers`) : '');
 }
 function skuFcSet(arr) {
   SKU_EDIT.weekly = arr.map(v => Math.max(0, Math.round((+v || 0) * 100) / 100));
@@ -5523,7 +5746,7 @@ function cartonRecalc() {
     if (liveS && skuS.fpq_src !== 'calc') {
       const diff = usedS > 0 ? Math.round((usedS / liveS - 1) * 100) : 0;
       sl += `<div class="carton-live">In use now: <b>${liveS.toLocaleString()}</b> units/${storageUnit(skuS.pallet_type)} `
-        + `<span class="carton-basis">(from the ${skuS.fpq_src === 'manual' ? 'manual entry' : 'Excel import'})</span>`
+        + `<span class="carton-basis">(from the ${skuS.fpq_src === 'manual' ? 'manual entry' : skuS.fpq_src === 'pim' ? 'PIM export' : 'Excel import'})</span>`
         + (Math.abs(diff) >= 5 ? ` · calculated is <b>${diff > 0 ? '+' : ''}${diff}%</b>` : ` · calculated agrees`)
         + ` <button type="button" id="carton-keep" class="carton-keeplink" title="Keep ${liveS.toLocaleString()} units — saves the carton sizes without changing warehouse spacing">keep ${liveS.toLocaleString()}</button></div>`;
     }
@@ -5553,7 +5776,7 @@ function cartonRecalc() {
   if (live && sku.fpq_src !== 'calc') {
     const diff = used > 0 ? Math.round((used / live - 1) * 100) : 0;
     lines += `<div class="carton-live">In use now: <b>${live.toLocaleString()}</b> units/pallet `
-      + `<span class="carton-basis">(from the ${sku.fpq_src === 'manual' ? 'manual entry' : 'Excel import'})</span>`
+      + `<span class="carton-basis">(from the ${sku.fpq_src === 'manual' ? 'manual entry' : sku.fpq_src === 'pim' ? 'PIM export' : 'Excel import'})</span>`
       + (Math.abs(diff) >= 5 ? ` · calculated is <b>${diff > 0 ? '+' : ''}${diff}%</b>` : ` · calculated agrees`)
       + ` <button type="button" id="carton-keep" class="carton-keeplink" title="Keep ${live.toLocaleString()} units/pallet — saves the carton sizes without changing warehouse spacing">keep ${live.toLocaleString()}</button></div>`;
   }
@@ -6191,7 +6414,7 @@ async function exportCartons() {
       category: sku.category || '', pack, cartons, cbm: +sku.cbm || null, cbmSrc: cbmSrcTag(sku), kgItem,
       loadBasis: !cartons.length ? '' : !weightLimited ? 'Carton volume' : (kgItem ? 'Weight-limited' : 'Carton volume (no weights)'),
       storage: sku.pallet_type || '', maxQty: +sku.fpq || null,
-      maxQtySrc: sku.fpq_src === 'calc' ? 'from cartons' : sku.fpq_src === 'manual' ? 'manual' : (+sku.fpq ? 'import' : ''),
+      maxQtySrc: sku.fpq_src === 'calc' ? 'from cartons' : sku.fpq_src === 'manual' ? 'manual' : sku.fpq_src === 'pim' ? 'PIM export' : (+sku.fpq ? 'import' : ''),
       calcType, calcQty };
   });
   const status = document.getElementById('save-status');
@@ -8617,6 +8840,7 @@ async function init() {
   document.getElementById('duty-file').addEventListener('change', dutyFileChosen);
   document.getElementById('budget-file').addEventListener('change', budgetFileChosen);
   document.getElementById('images-file').addEventListener('change', imagesFileChosen);
+  document.getElementById('pim-file').addEventListener('change', pimFileChosen);
   document.getElementById('bud-flag').addEventListener('click', toggleBudget);
   document.getElementById('duty-cancel').addEventListener('click', () => document.getElementById('duty-dialog').close());
   document.getElementById('duty-apply').addEventListener('click', applyDutyUpdates);
