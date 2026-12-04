@@ -751,6 +751,29 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def export_marketing(self):
+        """Return the marketing-plan workbook (Info / Products / Weekly) for the years the
+        client computed and posted — see supplier_form.export_marketing."""
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(length)) if length else {}
+        except (ValueError, json.JSONDecodeError):
+            body = {}
+        years = body.get("years") or []
+        try:
+            data = supplier_form.export_marketing(years, open_year=body.get("openYear")).getvalue()
+        except Exception as exc:
+            self.send_json({"error": f"export failed: {exc}"}, 500)
+            return
+        ys = [str(y.get("year")) for y in years] or ["plan"]
+        fname = f"Tradeplan Marketing Export {ys[0]}{'-' + ys[-1] if len(ys) > 1 else ''}.xlsx"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def export_stock(self, qs):
         """Return an .xlsx of the client-computed weekly stock level (SKU in col A,
         W1..W53 across), with two counts of weeks at zero at the far right: the full
@@ -835,6 +858,8 @@ class Handler(SimpleHTTPRequestHandler):
             self.export_forecast(parse_qs(parsed.query))
         elif parsed.path == "/api/export-stock":
             self.export_stock(parse_qs(parsed.query))
+        elif parsed.path == "/api/export-marketing":
+            self.export_marketing()
         elif parsed.path == "/api/export-cartons":
             self.export_cartons(parse_qs(parsed.query))
         elif parsed.path == "/api/export-arrivals":

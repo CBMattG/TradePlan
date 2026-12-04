@@ -2152,3 +2152,97 @@ a, .flat a { color: var(--pine-2); }
 .wk-v span { font-size: 12px; color: var(--dim); }
 .wh-kpi .wpr-pool { margin: 0; }
 @media (max-width: 900px) { .wh-kpis { grid-template-columns: 1fr; } }
+
+/* =====================================================================
+   PLAN PRODUCT PANEL — the CBAS Tradeplan's look: a card per product
+   (pills, chips, headline stats) and chart rows drawn one week-cell at a
+   time (stock coloured by weeks cover + arrival bars, sales vs forecast /
+   budget vs LY, the product's POs). Number rows sit behind "Show numbers".
+   ===================================================================== */
+:root { --vz-bk: #1f9d55; --vz-ub: #c98500; --vz-ot: #a9b4ae; --vz-pr: #14b8a6; --vz-rc: #cfd8d3;
+  --vz-act: #5b6b63; --vz-fc: #1f2a24; --vz-bud: #7c4dcc; --vz-ly: #b56f00; }
+[data-theme="dark"] { --vz-bk: #4cc47e; --vz-ub: #f0b84a; --vz-ot: #5d6b63; --vz-pr: #2dd4bf; --vz-rc: #34463c;
+  --vz-act: #c9d4ce; --vz-fc: #ffffff; --vz-bud: #c4a8f5; --vz-ly: #f0c060; }
+
+/* the card */
+.skuhead-inner.pcard { display: flex; align-items: center; gap: 14px; padding: 7px 12px 7px 8px; white-space: normal; }
+.pcard .pc-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.pcard .pc-left img { height: 46px; width: 46px; margin: 0; flex: none; }
+.pcard .acc-car { margin-right: 0; }
+.pcard .pc-body { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; }
+.pcard .pc-title { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13.5px; white-space: nowrap; }
+.pcard .pc-title .code { font-weight: 650; color: var(--pine); }
+.pcard .pc-title .nm { font-weight: 500; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pcard .pc-title .inf { margin-left: 2px; flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pcard .pc-title .nm { flex: 0 1 auto; }
+.pcard .pc-title button { flex: none; }
+.pcard .pc-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 5px; }
+.pcard .pc-meta .badge, .pcard .pc-meta .asp-chip, .pcard .pc-meta .cost-chip, .pcard .pc-meta .est-chip, .pcard .pc-meta .wkasp-chip { margin: 0; }
+.pcard .pc-chips { opacity: .92; }
+.pcard .pc-right { display: flex; align-items: center; gap: 18px; flex: none; font-weight: 400; }
+.pcard .st { text-align: right; white-space: nowrap; }
+.pcard .st .l { text-transform: uppercase; letter-spacing: .4px; font-size: 10px; font-weight: 600; color: var(--dim); }
+.pcard .st .v { font-size: 16px; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; line-height: 1.25; }
+.pcard .st .v .ok { color: var(--dim); font-weight: 400; }
+.pcard .st .v .bad { color: var(--bad); }
+.pcard .st .sub { font-size: 10.5px; color: var(--dim); margin-top: 1px; }
+.pcard .st .sub .warn, .pcard .st .sub .no { color: var(--bad); font-weight: 600; }
+.pcard .st .sub .bk { color: var(--vz-bk); font-weight: 600; }
+.pcard .st .sub .ub { color: var(--vz-ub); font-weight: 600; }
+.pcard .st.cover { text-align: center; }
+.cover-pill { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 6px; text-align: center; white-space: nowrap; }
+.cover-pill.big { font-size: 15px; padding: 3px 10px; border-radius: 8px; }
+.mini-st { width: 110px; height: 30px; flex: none; }
+.mini-st polygon { fill: var(--pine-2); opacity: .14; }
+.mini-st polyline { fill: none; stroke: var(--pine); stroke-width: 1.6; vector-effect: non-scaling-stroke; }
+.mini-st line { stroke: var(--dim); stroke-dasharray: 2 2; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.mini-st.neg polygon { fill: var(--bad); } .mini-st.neg polyline { stroke: var(--bad); }
+@media (max-width: 1600px) { .pcard .pc-right { gap: 12px; } .pcard .st .v { font-size: 14px; } .mini-st { width: 80px; } }
+
+/* chart rows */
+.grid tbody tr.vrow td.vz { padding: 0; }
+/* no lines between the week cells of a chart — it reads as one graph */
+.grid tbody tr.vrow td, [data-theme="dark"] .grid tbody tr.vrow td { border-right: 0 !important; border-bottom: 0 !important; }
+.grid tbody tr.vrow td.lbl { padding: 4px 8px 4px 12px; vertical-align: top; white-space: normal; color: var(--dim); border-bottom: 0; }
+.grid tbody tr.vrow td.tot { padding: 2px 8px; vertical-align: middle; text-align: right; border-bottom: 0; }
+.grid td.vz { position: relative; }
+.grid td.vz.curwk { background: var(--cur-bg); }
+.vz-box { position: relative; height: 118px; }
+.vz-box svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
+.vz-line { fill: none; stroke-width: 2.4; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+.vz-out { fill: var(--bad); opacity: .85; }
+.vz-lab { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); font-size: 10.5px; font-weight: 600; color: var(--pine-2);
+  background: color-mix(in srgb, var(--panel) 85%, transparent); padding: 0 3px; border-radius: 4px; z-index: 1; white-space: nowrap; }
+.vz-lab.neg { color: var(--bad); }
+.vs-act { fill: var(--vz-act); opacity: .45; }
+/* stock is the backdrop: a thinner outline so the sales marks on top read first */
+.v-stock .vz-line { stroke-width: 1.6; }
+.vs-fc { fill: none; stroke: var(--vz-fc); stroke-width: 2.2; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+.vs-fc.bud { stroke: var(--vz-bud); }
+.vs-ly { fill: none; stroke: var(--vz-ly); stroke-width: 1.6; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
+.vz-title { font-weight: 600; color: var(--text); font-size: 12px; }
+.lgs { display: flex; flex-wrap: wrap; gap: 1px 8px; margin-top: 3px; font-size: 10px; color: var(--dim); line-height: 1.35; }
+.lg { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.lg i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
+.lg-line { height: 0 !important; border-top: 2px solid; border-image: linear-gradient(to right, #d03b3b, #f0b429, #3aa55d) 1; border-radius: 0 !important; }
+.lg-bk { background: var(--vz-bk); } .lg-ub { background: var(--vz-ub); } .lg-ot { background: var(--vz-ot); } .lg-pr { background: var(--vz-pr); }
+.lg-act { background: var(--vz-act); opacity: .6; width: 7px !important; height: 10px !important; border-radius: 1px !important; }
+.lg-h { flex-basis: 100%; font-size: 11.5px; font-weight: 600; color: var(--text); }
+.lgs + .lgs { margin-top: 5px; }
+.lg-fc { height: 0 !important; border-top: 2px solid var(--vz-fc); border-radius: 0 !important; }
+.lg-fc.bud { border-top-color: var(--vz-bud); }
+.lg-ly { height: 0 !important; border-top: 2px dashed var(--vz-ly); border-radius: 0 !important; }
+.vz-tot { font-size: 14px; font-weight: 650; line-height: 1.1; color: var(--text); }
+.vz-tot small { display: block; font-size: 10px; font-weight: 400; color: var(--dim); white-space: nowrap; }
+.vz-tot .cover-pill { margin-top: 4px; }
+.vz-tot small.vz-sal { margin-top: 6px; }
+.vz-nums { margin-top: 6px; font: inherit; font-size: 10.5px; padding: 1px 7px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--panel); color: var(--dim); }
+.vz-nums:hover { border-color: var(--sel-brd); }
+.vz-nums.on { background: var(--mist); color: var(--pine-2); border-color: var(--pine-2); }
+.grid tbody tr.nrow td.lbl { padding-left: 12px; }
+.grid tbody tr.pspacer td, .grid tbody tr.plazy td { padding: 0; border: 0; background: transparent; }
+.grid tbody tr.pspacer td { height: 10px; }
+/* toolbar "Stock line" switch (Cover / Units) */
+.seg .seg-l { font-size: 11px; color: var(--dim); padding: 4px 6px 4px 9px; align-self: center; }
+.seg .slbtn { font: inherit; font-size: 11.5px; border: 0; background: transparent; color: var(--dim); padding: 4px 11px; border-radius: 999px; cursor: pointer; }

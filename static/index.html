@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>2026 Tradeplan</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css?v=144">
+<link rel="stylesheet" href="style.css?v=150">
 <script>
   // Apply the saved colour theme before first paint to avoid a flash of the wrong theme.
   try { var t = localStorage.getItem('tp-theme'); if (t === 'dark') document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) {}
@@ -33,6 +33,7 @@
     <button id="btn-export" title="Export order quantities to CSV">Export CSV</button>
     <button id="btn-export-forecast" title="Export each product's weekly sales-unit forecast (53 weeks) to Excel">Forecast xlsx</button>
     <button id="btn-export-stock" title="Export each product's weekly stock level (53 weeks) to Excel, with counts of weeks at zero">Stock xlsx</button>
+    <button id="btn-export-mkt" title="Export everything for a marketing plan: one Excel workbook with every product and every week for this year and the later plan years (forecast or budget units, actual and LY sales, sales £, arrivals, closing stock, weeks cover, prices and next arrival)">Marketing xlsx</button>
     <button id="btn-history" title="Recent uploads &amp; edits — revert the last few changes">&#8635; History</button>
     <button id="btn-settings" title="Multiplier, current week, capacities">Settings</button>
   </div>
@@ -741,6 +742,6 @@
   <div class="dialog-actions"><span class="spacer"></span><button type="button" id="revert-cancel">Cancel</button></div>
 </dialog>
 
-<script src="app.js?v=204"></script>
+<script src="app.js?v=212"></script>
 </body>
 </html>

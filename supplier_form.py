@@ -1380,3 +1380,163 @@ def parse_supplier_form(path_or_bytes):
                     updates[cl] = row_upd
         r += 1
     return {"orders": updates, "weeks": sorted(weeks_seen)}
+
+
+def export_marketing(years, open_year=None):
+    """Marketing-plan workbook: the whole plan, flat, for importing into another Excel plan.
+
+    `years` = [{year, week1, currentWeek, dataWeeks, basis, lyFc:[53 bool], products:[{code,
+    name, supplier, category, season, status, npd, buyer, asp, fob, landed, pack, cbm,
+    stockNow, onOrder, nPo, next:{date, week, basis, po, qty}|None, coverNow, fc, act, ly,
+    sold, value, com, prop, stock, stockCom, cover}]}] — computed client-side exactly as the
+    Plan shows each year.
+
+    Sheets: Info (what's in it and what each column means), Products (one row per product per
+    year) and Weekly (one row per product per week — long format, so it filters, pivots and
+    looks up cleanly). Written in write-only mode with plain cells to keep the file small.
+    """
+    from openpyxl.cell import WriteOnlyCell
+
+    wb = Workbook(write_only=True)
+    hdr_fill, hdr_font = _fill(C_REF_HDR), Font(name=FONT, size=10, bold=True)
+    wrap = Alignment(vertical="top", wrap_text=True)
+
+    def parse_d(s):
+        try:
+            y, m, d = (int(x) for x in str(s)[:10].split("-"))
+            return date(y, m, d)
+        except (ValueError, AttributeError, TypeError):
+            return None
+
+    def header(ws, cols):
+        row = []
+        for c in cols:
+            cell = WriteOnlyCell(ws, value=c)
+            cell.fill, cell.font = hdr_fill, hdr_font
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+            row.append(cell)
+        ws.append(row)
+
+    def widths(ws, ws_widths):
+        for i, w in enumerate(ws_widths, 1):
+            ws.column_dimensions[get_column_letter(i)].width = w
+
+    def dcell(ws, d):
+        if d is None:
+            return None
+        c = WriteOnlyCell(ws, value=d)
+        c.number_format = "dd/mm/yyyy"
+        return c
+
+    yrs = [str(y.get("year")) for y in years]
+    span = (yrs[0] + (("–" + yrs[-1]) if len(yrs) > 1 else "")) if yrs else ""
+    n_prod = sum(len(y.get("products") or []) for y in years)
+
+    # ---------------- Info ----------------
+    info = wb.create_sheet("Info")
+    widths(info, [28, 110])
+    t = WriteOnlyCell(info, value=f"Tradeplan export for marketing — {span}")
+    t.font = Font(name=FONT, size=14, bold=True)
+    info.append([t])
+    info.append(["Exported", date.today().strftime("%d/%m/%Y")])
+    for y in years:
+        dw = int(y.get("dataWeeks") or 0)
+        traded = f"weeks 1–{dw} are actual sales, W{dw + 1}–W{WEEKS} the plan" if dw else "no weeks traded yet — all plan"
+        info.append([f"{y.get('year')} basis",
+                     f"{y.get('basis')} · {traded} · {len(y.get('products') or [])} products"])
+    info.append([])
+
+    def sec(title, rows):
+        c = WriteOnlyCell(info, value=title)
+        c.font = Font(name=FONT, size=11, bold=True)
+        info.append([c])
+        for k, v in rows:
+            a, b = WriteOnlyCell(info, value=k), WriteOnlyCell(info, value=v)
+            a.font = Font(name=FONT, bold=True)
+            a.alignment, b.alignment = wrap, wrap
+            info.append([a, b])
+        info.append([])
+
+    sec("Products sheet — one row per product per plan year", [
+        ("Year / Code / Name", "Plan year and product. A product can appear in several years; join to Weekly on Year + Code."),
+        ("Supplier / Category / Season", "As held in the Tradeplan."),
+        ("Status", "Catalogue status (Live, Not Live, Discontinued …)."),
+        ("NPD", "Yes = New Product Development in that plan year."),
+        ("ASP £", "Average selling price used for Sales £."),
+        ("FOB £ / Landed £", "Unit cost price (FOB) and landed cost. Internal costs — delete these two columns before sharing outside the business if needed."),
+        ("Pack size / CBM", "Units per pack and cubic metres per unit."),
+        ("Stock now", "Free stock at the latest Buying Report."),
+        ("On order / POs", "Units on purchase (Buying Report) and the number of outstanding purchase orders landing in that plan year from now on."),
+        ("Next arrival", "Date of the next purchase-order arrival. Booked = on a booked container (delivery date / port ETA); PO due = not booked yet, so the PO due date."),
+        ("Cover now (wks)", "Weeks cover in the current week (closing stock ÷ average of the next 4 weeks' forecast)."),
+        ("Year totals", "Sales units / £ for the year (actual so far + forecast for the rest, capped at stock), forecast units, LY units, and closing stock at W53."),
+    ])
+    sec("Weekly sheet — one row per product per week", [
+        ("Year / Week / w/c", "Plan year, week number (1–53) and the week-commencing date (Monday)."),
+        ("Phase", "Actual = a traded week (real sales); Forecast = a future week."),
+        ("Forecast units", "The plan's forecast demand for the week — or the Budget units where the budget switch was on (see basis above)."),
+        ("Actual units", "Real sales in traded weeks; blank for future weeks."),
+        ("LY units", "Same week last year. 'LY is forecast' = Yes where last year's week hadn't traded yet, so it is last year's forecast."),
+        ("Sales units / Sales £", "What is expected to sell: actuals for traded weeks, then the forecast capped at the stock available. Sales £ = Sales units × ASP."),
+        ("Arrivals committed", "Stock committed to arrive that week (orders / POs)."),
+        ("Rebuy proposed", "Suggested rebuy not yet ordered (the Plan's proposed layer)."),
+        ("Closing stock", "Projected stock at the end of the week including proposed rebuys — as the Plan shows it."),
+        ("Closing stock (committed)", "The same, counting committed orders only — the cautious view."),
+        ("Weeks cover", "Closing stock ÷ average of the next 4 weeks' forecast (with proposed rebuys)."),
+    ])
+
+    # ---------------- Products ----------------
+    pcols = ["Year", "Code", "Name", "Supplier", "Category", "Season", "Status", "NPD", "Buyer",
+             "ASP £", "FOB £", "Landed £", "Pack size", "CBM", "Stock now", "On order", "POs",
+             "Next arrival", "Next arrival basis", "Next arrival week", "Next arrival PO", "Next arrival qty",
+             "Cover now (wks)", "Year sales units", "Year sales £", "Year forecast units", "LY units",
+             "Closing stock W53"]
+    ps = wb.create_sheet("Products")
+    widths(ps, [6, 22, 40, 22, 20, 10, 11, 5, 8, 8, 8, 8, 6, 8, 9, 9, 5, 11, 11, 8, 12, 9, 9, 10, 11, 10, 9, 10])
+    ps.freeze_panes = "C2"
+    ps.auto_filter.ref = f"A1:{get_column_letter(len(pcols))}{1 + n_prod}"
+    header(ps, pcols)
+    for y in years:
+        yr = int(y.get("year"))
+        for p in y.get("products") or []:
+            nx = p.get("next") or {}
+            ps.append([yr, p.get("code"), p.get("name"), p.get("supplier"), p.get("category"), p.get("season"),
+                       p.get("status"), "Yes" if p.get("npd") else "", p.get("buyer"),
+                       p.get("asp"), p.get("fob"), p.get("landed"), p.get("pack"), p.get("cbm"),
+                       p.get("stockNow"), p.get("onOrder"), p.get("nPo") or None,
+                       dcell(ps, parse_d(nx.get("date"))), nx.get("basis"), nx.get("week"), nx.get("po"), nx.get("qty"),
+                       p.get("coverNow"), sum(p.get("sold") or []), round(sum(p.get("value") or []), 2),
+                       sum(p.get("fc") or []), sum(p.get("ly") or []), (p.get("stock") or [None])[-1]])
+
+    # ---------------- Weekly ----------------
+    wcols = ["Year", "Week", "w/c", "Code", "Supplier", "Category", "Phase", "Forecast units", "Actual units",
+             "LY units", "LY is forecast", "Sales units", "Sales £", "Arrivals committed", "Rebuy proposed",
+             "Closing stock", "Closing stock (committed)", "Weeks cover"]
+    wk = wb.create_sheet("Weekly")
+    widths(wk, [6, 6, 11, 22, 22, 20, 9, 9, 9, 9, 8, 9, 10, 10, 9, 10, 11, 8])
+    wk.freeze_panes = "E2"
+    wk.auto_filter.ref = f"A1:{get_column_letter(len(wcols))}{1 + n_prod * WEEKS}"
+    header(wk, wcols)
+
+    def at(p, k, w):
+        a = p.get(k) or []
+        return a[w] if w < len(a) else None
+
+    for y in years:
+        yr, w1 = int(y.get("year")), parse_d(y.get("week1"))
+        dw = int(y.get("dataWeeks") or 0)
+        lyfc = y.get("lyFc") or [False] * WEEKS
+        dates = [w1 + timedelta(days=7 * w) if w1 else None for w in range(WEEKS)]
+        for p in y.get("products") or []:
+            code, sup, cat = p.get("code"), p.get("supplier"), p.get("category")
+            for w in range(WEEKS):
+                wk.append([yr, w + 1, dcell(wk, dates[w]), code, sup, cat,
+                           "Actual" if w < dw else "Forecast", at(p, "fc", w), at(p, "act", w), at(p, "ly", w),
+                           "Yes" if w < len(lyfc) and lyfc[w] else "", at(p, "sold", w), at(p, "value", w),
+                           at(p, "com", w) or None, at(p, "prop", w) or None,
+                           at(p, "stock", w), at(p, "stockCom", w), at(p, "cover", w)])
+
+    bio = io.BytesIO()
+    wb.save(bio)
+    bio.seek(0)
+    return bio

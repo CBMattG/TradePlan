@@ -56,7 +56,11 @@ function applyTheme(theme) {
   try { localStorage.setItem('tp-theme', theme); } catch {}
   updateThemeButton();
 }
-function toggleTheme() { applyTheme(currentTheme() === 'dark' ? 'light' : 'dark'); }
+function toggleTheme() {
+  applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+  // the Plan's chart rows blend their colours into the panel colour — redraw them for the new theme
+  document.querySelectorAll('.grid tr.vrow[data-vz]').forEach(tr => refreshSkuPanel(tr.dataset.vz));
+}
 function updateThemeButton() {
   const b = document.getElementById('btn-theme');
   if (!b) return;
@@ -1141,7 +1145,7 @@ function refreshWeekSales() {
   const ids = new Set();
   // every rendered product, including ones collapsed shut — folding a row away
   // shouldn't change what the week totals say
-  document.querySelectorAll('.grid tbody tr[data-skurow]').forEach(tr => ids.add(tr.dataset.skurow));
+  planSkuIdsOnScreen().forEach(id => ids.add(id));
   const skus = ids.size ? [...ids].map(id => skuById.get(id)).filter(Boolean)
                         : M.skus.filter(s => s.supplier === currentSupplier);
   const sales = weekSalesFor(skus);
@@ -1645,51 +1649,197 @@ function statusBadge(status) {
 // week index >= lyActualWeeks. Used to subtly tint the forecast tail of the row.
 function lyIsForecast(w) { return M && M.lyActualWeeks != null && w >= M.lyActualWeeks; }
 
-function skuRowsHtml(sku, idx) {
-  const r = computeSku(sku, combinedOrder(sku.id));   // projection includes proposed rebuys
-  const cur = SETTINGS.current_week, hw = highlightWeek();
-  const inf = [
-    sku.category,
-    sku.cbm ? sku.cbm.toFixed(3) + ' cbm' : null,
-  ].filter(Boolean).join(' · ');
-  const osp = sku.os_purchases;
-  const open = accForceOpen || openSkus.has(sku.id);
-  const proposedArr0 = (PROPOSED && PROPOSED.get(sku.id)) || EMPTY53;
-  const propUnits = proposedArr0.reduce((a, b) => a + b, 0);
-  const coverNow = r.cover[Math.max(0, (SETTINGS.current_week || 1) - 1)];
-  const cb = coverBand(coverNow);
-  const statsHtml = `<div class="skh-stats">`
-    + `<span class="skh-stat"><span class="skh-stat-l">Stock now</span><b>${Math.round(sku.stock_now).toLocaleString()}</b></span>`
-    + `<span class="skh-stat"><span class="skh-stat-l">On purchase</span><b>${osp != null ? Math.round(osp).toLocaleString() : '—'}</b></span>`
-    + `<span class="skh-stat"><span class="skh-stat-l">Cover now</span><b class="skh-cover" style="background:${cb.bg};color:${textOnColor(cb.bg)}">${fmt1(coverNow)} wks</b></span>`
-    + (propUnits > 0.5 ? `<span class="skh-prop" title="This product has uncommitted proposed rebuy stock">● rebuy ${fmtU(propUnits)}</span>` : '')
-    + `</div>`;
-  const imgSrc = skuImgSrc(sku);
-  const img = imgSrc ? `<img class="acc-hit" src="${esc(imgSrc)}" loading="lazy" onerror="this.remove()" title="Click to expand / collapse this product">` : '';
-  const headCls = (sku.status === 'Not Live' ? 'skuhead notlive' : 'skuhead') + (aspSrc(sku) === 'orig' ? ' asp-stale' : '') + (open ? ' acc-open' : '');
-  // YTD-to-most-recent-actual-week (week before current): actual sales £ vs forecast £
-  const aw = cur - 1;
-  let ytdHtml = '';
-  if (aw >= 1) {
-    const actual = r.value.slice(0, aw).reduce((a, b) => a + b, 0);
-    const fcast = r.forecast.slice(0, aw).reduce((a, b) => a + b, 0) * (sku.asp || 0);
-    const vv = actual - fcast, pct = fcast ? (vv / fcast) * 100 : 0, sign = vv >= 0 ? '+' : '−', cls = vv >= 0 ? 'c-up' : 'c-down';
-    ytdHtml = `<div class="sku-ytd"><span class="ssy-lbl">YTD to W${aw}:</span>`
-      + `<span>actual <b>${fmtGBP(actual)}</b></span><span>forecast <b>${fmtGBP(fcast)}</b></span>`
-      + `<span>variance <b class="${cls}">${sign}${fmtGBP(Math.abs(vv))} (${sign}${Math.abs(pct).toFixed(0)}%)</b></span></div>`;
+/* ================= Plan product panel (the CBAS Tradeplan's look) =================
+   Each product is a card (status / tag pills, price & cost chips, and the headline stats:
+   stock now, on order, next arrival, runs out, YTD vs forecast, cover now) and, when open,
+   ONE chart row drawn one week-cell at a time (an SVG per <td>, viewBox 0 0 10 100,
+   preserveAspectRatio=none) so it lines up with the week columns whatever their width:
+   closing stock (area + line coloured by weeks cover, blended with the neighbouring weeks;
+   hover a week for its arrivals) and, on their own scale, actual sales, the forecast (or
+   Budget units when that switch is on) and LY sales dashed. The POs themselves are in the supplier's PO row under the week numbers.
+   The editable number rows (Committed Orders, Proposed Rebuy, …) sit behind each product's
+   "Show numbers" button (SKU_NUMS, remembered) or the toolbar's Numbers button. Only open
+   products have body rows; the first PANEL_EAGER are drawn up front, the rest when they
+   scroll near the screen (fillLazyPanels). */
+let SKU_NUMS = new Set(Array.isArray(loadPref('tp_skuNums')) ? loadPref('tp_skuNums') : []);
+const saveSkuNums = () => savePref('tp_skuNums', [...SKU_NUMS]);
+const PANEL_EAGER = 8;
+// What the stock line's HEIGHT shows (the colour is always weeks cover): 'cover' = weeks cover on a
+// fixed 0–COVER_CAP scale for every product (default — "am I covered?"), 'units' = closing units on
+// the product's own scale. Toolbar switch "Stock line", remembered (pref tp_stockLine).
+let STOCK_LINE = loadPref('tp_stockLine') === 'units' ? 'units' : 'cover';
+const COVER_CAP = 26;
+function stockLineSeries(r) {
+  return STOCK_LINE === 'units' ? r.stock.map(v => Math.max(0, v))
+    : r.stock.map((v, w) => v <= 0 ? 0 : Math.max(0, Math.min(COVER_CAP, r.cover[w] || 0)));
+}
+function stockLineTop(pc) { return STOCK_LINE === 'units' ? Math.max(1, ...pc) : COVER_CAP; }
+let VZ_ID = 0, PANEL_OBS = null, PANEL_IDX = new Map();   // sku id -> row index (keyboard nav between inputs)
+
+function fmtK1(v) {
+  const a = Math.abs(v || 0);
+  return (v < 0 ? '−' : '') + (a >= 1e6 ? (a / 1e6).toFixed(a >= 1e7 ? 0 : 1) + 'm' : a >= 1e4 ? Math.round(a / 1e3) + 'k'
+    : a >= 1e3 ? (a / 1e3).toFixed(1) + 'k' : Math.round(a).toLocaleString('en-GB'));
+}
+function wksTxt(v) { return (v == null || !isFinite(v)) ? '—' : v >= 99.5 ? '99+' : (Math.round(v * 10) / 10).toFixed(1); }
+function coverPillHtml(v, big) {
+  const c = coverColor(v);
+  return `<span class="cover-pill${big ? ' big' : ''}" style="background:${c};color:${textOnColor(c)}">${wksTxt(v)} wks</span>`;
+}
+function isoShort(iso) {      // '2027-03-18' → '18 Mar'
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+// Outstanding PO lines per product code for the loaded year, each with its arrival week:
+// the Qlik container's delivery-to-CB date (else UK port ETA) = booked; otherwise the PO's
+// due date = not booked (poArrivalWeeks). Rebuilt when the PO / container data or the year changes.
+let PO_CODE_IDX = null;
+function poLinesFor(code) {
+  if (!poDataReady() || !M) return [];
+  if (!PO_CODE_IDX || PO_CODE_IDX.w !== PO_WEBSA || PO_CODE_IDX.c !== PO_CONTAINERS || PO_CODE_IDX.y !== M.week1_start) {
+    const map = new Map();
+    for (const po in PO_WEBSA.pos) {
+      const info = PO_WEBSA.pos[po];
+      let arr = null;
+      for (const l of info.lines) {
+        if (!(l.outstanding > 0)) continue;
+        if (!arr) arr = poArrivalWeeks(po);
+        if (!arr.length) continue;                     // lands outside this plan year
+        const a = arr[0];
+        if (!map.has(l.code)) map.set(l.code, []);
+        map.get(l.code).push({ po, qty: l.outstanding, week: a.week, booked: a.booked, date: a.date, basis: a.basis,
+          status: a.status, container: a.container, due: l.due || '', more: arr.slice(1) });
+      }
+    }
+    PO_CODE_IDX = { w: PO_WEBSA, c: PO_CONTAINERS, y: M.week1_start, map };
   }
-  let h = `<tr class="${headCls}" data-acc="${esc(sku.id)}"><td colspan="${WEEKS + 2}"><div class="skuhead-inner"><span class="acc-car" title="Click to expand / collapse this product">▶</span><div class="skh-main">${img}<div class="skh-body">`
-    + `<div class="skh-left">`
-    +   `<div class="skh-line1"><span class="code acc-hit" title="Click to expand / collapse this product">${esc(sku.code)}</span><span class="nm acc-hit" title="Click to expand / collapse this product"> ${esc(sku.name || '')}</span><button class="sku-explain" data-sku="${esc(sku.id)}" title="Explain this forecast">&#9432;</button><button class="sku-details" data-sku="${esc(sku.id)}" title="Product details — edit every stored value (supplier, season, costs, packing, weekly forecast)">Details</button><span class="inf">${inf}</span></div>`
-    +   `<div class="skh-pills">${statusBadge(sku.status)}${npdBadge(sku)}${aspChip(sku)}${wkAspChip(sku)}</div>`
-    +   `<div class="skh-pills">${fobChip(sku)}${landedChip(sku)}${cbmChip(sku)}${estLandedChip(sku)}${chanChip(sku)}</div>`
-    +   tagChips(sku)
-    + `</div>`
-    + `<div class="skh-right">${statsHtml}${ytdHtml}</div>`
-    + `</div></div></div></td></tr>`;
+  return PO_CODE_IDX.map.get(code) || [];
+}
+function poLineTxt(l) {
+  return `${l.po} · ${fmtU(l.qty)} · ${l.booked ? `booked, ${l.basis} ${isoShort(l.date)}${l.container ? ' · ' + l.container : ''}`
+    : `not booked, PO due ${isoShort(l.date)}`}${l.status ? ' · ' + l.status : ''}${l.more.length ? ` (+${l.more.length} more container date${l.more.length > 1 ? 's' : ''})` : ''}`;
+}
+
+// Each week's arrivals split for the bars: committed stock matched to booked / unbooked PO
+// lines landing that week, the rest of the committed qty (no PO), the proposed rebuy, and —
+// before the current week — what was received.
+function skuArrivals(sku) {
+  const cur = SETTINGS.current_week;
+  const com = ORDERS[sku.id] || EMPTY53, prop = (PROPOSED && PROPOSED.get(sku.id)) || EMPTY53;
+  const bkW = zeros(), ubW = zeros(), lines = Array.from({ length: WEEKS }, () => []);
+  for (const l of poLinesFor(sku.code)) { (l.booked ? bkW : ubW)[l.week - 1] += l.qty; lines[l.week - 1].push(l); }
+  const o = { bk: zeros(), ub: zeros(), ot: zeros(), rc: zeros(), pr: zeros(), lines };
+  for (let w = 0; w < WEEKS; w++) {
+    const c = Math.max(0, com[w] || 0);
+    o.pr[w] = Math.max(0, prop[w] || 0);
+    if (w + 1 < cur) { o.rc[w] = c; continue; }
+    const b = Math.min(bkW[w], c), u = Math.min(ubW[w], c - b);
+    o.bk[w] = b; o.ub[w] = u; o.ot[w] = c - b - u;
+  }
+  return o;
+}
+function skuRunsOut(r) {       // first week (index) from the current week on with no stock but demand
+  for (let w = Math.max(0, SETTINGS.current_week - 1); w < WEEKS; w++) if (r.stock[w] <= 0 && r.forecast[w] > 0) return w;
+  return -1;
+}
+const fcWord = () => budgetActive() ? 'Budget units' : 'Forecast';
+
+/* ---- chart rows ---- */
+// One chart per product, drawn one week-cell at a time. Two scales share the cell:
+//   stock (left scale) — closing stock as an area + line coloured by weeks cover (the week's
+//     arrivals are in the hover tooltip; the arrival bars were removed at the user's request);
+//   sales (own scale, so a 50-a-week line still reads against 2,000 in stock) — actual sales
+//     (traded weeks), the forecast or Budget units, and LY sales dashed.
+// The area is filled with the cover colour pre-blended into the panel colour (opaque) and
+// drawn a little past each cell edge, so neighbouring cells overlap invisibly instead of
+// leaving hairline seams between the weeks.
+function vzPanelRowHtml(sku, r, a) {
+  const cur = SETTINGS.current_week, hw = highlightWeek(), n = WEEKS, st = r.stock;
+  const bnd = ((M && +M.data_week) || cur) - 1;        // weeks with real sales: 0..bnd-1
+  const ly = r.ly || EMPTY53, act = r.actual || EMPTY53, fc = r.forecast, bud = budgetActive();
+  const pc = stockLineSeries(r);
+  let topS = stockLineTop(pc), topQ = 1;
+  for (let w = 0; w < n; w++) {
+    topQ = Math.max(topQ, ly[w] || 0, fc[w] || 0, w < bnd ? (act[w] || 0) : 0);
+  }
+  topS *= 1.08; topQ *= 1.15;
+  // one graph: stock as the soft background area (its own scale), sales drawn over it on
+  // theirs — actual = bars, forecast / budget = solid line, LY = dashed line
+  const ys = v => (4 + (topS - v) / topS * 92).toFixed(2), y0 = ys(0);
+  const yq = v => (8 + (topQ - Math.max(0, v || 0)) / topQ * 88).toFixed(2);
+  // a line through the cell (edge, middle, edge), carried a hair past both edges along the same
+  // slope so it overlaps its neighbour's piece — no gap or seam where two week cells meet
+  const lineThru = (yl, yc, yr, ex = 0.35) => `${-ex},${(+yl + (+yl - +yc) * ex / 5).toFixed(2)} 0,${yl} 5,${yc} 10,${yr} ${10 + ex},${(+yr + (+yr - +yc) * ex / 5).toFixed(2)}`;
+  const segQ = (s, w, from = 0, to = n - 1) => {      // line through the cell, meeting its neighbours half-way
+    const c = s[w] || 0, p = w > from ? (s[w - 1] || 0) : c, q = w < to ? (s[w + 1] || 0) : c;
+    return lineThru(yq((p + c) / 2), yq(c), yq((c + q) / 2));
+  };
+  const outI = skuRunsOut(r);
+  let loI = -1;
+  if (outI < 0) { let lo = Infinity; for (let w = Math.max(0, cur - 1); w < n; w++) if (pc[w] < lo) { lo = pc[w]; loI = w; } if (loI === n - 1 || lo <= 0) loI = -1; }
+  const css = getComputedStyle(document.documentElement);
+  const panel = (css.getPropertyValue('--panel') || '').trim() || '#ffffff';
+  const dark = currentTheme() === 'dark';
+  const cc = j => coverColor(r.cover[Math.max(0, Math.min(n - 1, j))]);
+  const fillC = c => mixColor(panel, c, dark ? 0.30 : 0.26);          // opaque, pale version of the cover colour (a backdrop)
+  const lineC = c => mixColor(c, dark ? '#ffffff' : '#1c2733', dark ? 0.12 : 0.28);
+  let cells = '';
+  for (let w = 0; w < n; w++) {
+    const prev = w ? pc[w - 1] : pc[w], c = pc[w], next = w < n - 1 ? pc[w + 1] : c;
+    const yl = ys((prev + c) / 2), yc = ys(c), yr = ys((c + next) / 2);
+    const out = w + 1 >= cur && st[w] <= 0 && r.forecast[w] > 0;
+    const mid = cc(w), left = mixColor(cc(w - 1), mid, 0.5), right = mixColor(mid, cc(w + 1), 0.5);
+    const id = 'vg' + (++VZ_ID);
+    const grad = `<defs><linearGradient id="${id}a" gradientUnits="userSpaceOnUse" x1="0" x2="10" y1="0" y2="0"><stop offset="0" stop-color="${fillC(left)}"/><stop offset=".5" stop-color="${fillC(mid)}"/><stop offset="1" stop-color="${fillC(right)}"/></linearGradient>`
+      + `<linearGradient id="${id}l" gradientUnits="userSpaceOnUse" x1="0" x2="10" y1="0" y2="0"><stop offset="0" stop-color="${lineC(left)}"/><stop offset=".5" stop-color="${lineC(mid)}"/><stop offset="1" stop-color="${lineC(right)}"/></linearGradient></defs>`;
+    // the area runs 0.6 units past each edge (same colour there as the neighbour's edge)
+    const ex = 0.6, yle = (+yl + (+yl - +yc) * ex / 5).toFixed(2), yre = (+yr + (+yr - +yc) * ex / 5).toFixed(2);
+    let svg = grad + `<polygon class="vz-area" style="fill:url(#${id}a)" points="${-ex},${y0} ${-ex},${yle} 0,${yl} 5,${yc} 10,${yr} ${10 + ex},${yre} ${10 + ex},${y0}"/>`;
+    if (out) svg += `<rect class="vz-out" x="${-ex}" width="${10 + 2 * ex}" y="91" height="5"/>`;
+    svg += `<polyline class="vz-line" style="stroke:url(#${id}l)" points="${lineThru(yl, yc, yr)}"/>`;
+    // sales lines on their own scale
+    // sales: actual = see-through bars (traded weeks), forecast / budget = solid line, LY = dashed line
+    if (w < bnd && act[w] > 0) svg += `<rect class="vs-act" x="2" width="6" y="${yq(act[w])}" height="${(96 - yq(act[w])).toFixed(2)}"/>`;
+    svg += `<polyline class="vs-ly" points="${segQ(ly, w)}"/><polyline class="vs-fc${bud ? ' bud' : ''}" points="${segQ(fc, w)}"/>`;
+    const wk = w + 1, tip = [`W${wk} · w/c ${weekDate(wk)}`,
+      out ? `OUT OF STOCK` : `Closing stock ${fmtU(st[w])} · ${wksTxt(r.cover[w])} wks cover`];
+    if (a.rc[w]) tip.push(`Received ${fmtU(a.rc[w])}`);
+    const lns = a.lines[w];
+    if (a.bk[w] + a.ub[w] + a.ot[w] > 0 || lns.length) {
+      tip.push(`Arriving ${fmtU(a.bk[w] + a.ub[w] + a.ot[w])}${lns.length ? ':' : ''}`);
+      for (const l of lns.slice(0, 8)) tip.push('  ' + poLineTxt(l));
+      if (lns.length > 8) tip.push(`  …+${lns.length - 8} more`);
+      if (a.ot[w]) tip.push(`  ${fmtU(a.ot[w])} committed with no PO landing this week`);
+    }
+    if (a.pr[w]) tip.push(`Proposed rebuy ${fmtU(a.pr[w])}`);
+    tip.push(`Sales: ${w < bnd ? `actual ${fmtU(act[w] || 0)} · ` : ''}${fcWord().toLowerCase()} ${fmtU(fc[w])} · LY ${fmtU(ly[w] || 0)}${lyIsForecast(w) ? ' (prior-year forecast)' : ''}`);
+    const lab = w === outI ? `<span class="vz-lab neg">out W${wk}</span>` : w === loI ? `<span class="vz-lab">low ${STOCK_LINE === 'units' ? fmtK1(pc[w]) : wksTxt(r.cover[w]) + ' wks'}</span>` : '';
+    cells += `<td class="vz${wk === hw ? ' curwk' : ''}" title="${esc(tip.join('\n'))}"><div class="vz-box">${lab}<svg viewBox="0 0 10 100" preserveAspectRatio="none">${svg}</svg></div></td>`;
+  }
+  const on = SKU_NUMS.has(sku.id);
+  const lg = (cls, t, tip) => `<span class="lg"${tip ? ` title="${esc(tip)}"` : ''}><i class="${cls}"></i>${t}</span>`;
+  const lab = `<div class="lgs"><b class="lg-h">Stock</b>${STOCK_LINE === 'units'
+      ? lg('lg-line', 'closing units · coloured by cover', 'Height = closing stock in units (on this product’s own scale); colour = its weeks cover (your cover bands). Hover a week for the figures and what arrives.')
+      : lg('lg-line', `weeks cover · 0–${COVER_CAP}+`, `Height = weeks cover, on the same 0–${COVER_CAP} week scale for every product (anything above ${COVER_CAP} sits at the top); colour = your cover bands. Hover a week for the closing units and what arrives. Switch to units with "Stock line" in the toolbar.`)}</div>`
+    + `<div class="lgs"><b class="lg-h" title="Sales are drawn on their own scale so they read against the stock">Sales</b>${lg('lg-act', 'actual')}${lg('lg-fc' + (bud ? ' bud' : ''), bud ? 'budget' : 'forecast')}${lg('lg-ly', 'LY')}</div>`
+    + `<button type="button" class="vz-nums${on ? ' on' : ''}" data-nums="${esc(sku.id)}" title="${on ? 'Hide' : 'Show'} this product's weekly figures — committed orders and rebuys are edited there">${on ? 'Hide numbers' : 'Show numbers'}</button>`;
+  const outturn = r.forecastDisp.reduce((s, v) => s + v, 0), lyT = ly.reduce((s, v) => s + (v || 0), 0);
+  const tot = `<div class="vz-tot" title="Closing stock at W${n} · weeks cover · year sales outturn (actual so far + ${fcWord().toLowerCase()} for the rest) vs LY ${fmtU(lyT)}">${fmtK1(st[n - 1])}<small>stock at W${n}</small>${coverPillHtml(r.cover[n - 1])}<small class="vz-sal">sales ${fmtK1(outturn)} · LY ${fmtK1(lyT)}</small></div>`;
+  return `<tr class="vrow v-stock" data-skurow="${esc(sku.id)}" data-vz="${esc(sku.id)}"><td class="lbl">${lab}</td>${cells}<td class="tot">${tot}</td></tr>`;
+}
+function skuVizRowsHtml(sku, r) {
+  return vzPanelRowHtml(sku, r, skuArrivals(sku));
+}
+
+/* ---- the weekly number rows (behind "Show numbers") ---- */
+function skuNumRowsHtml(sku, r, idx) {
+  const cur = SETTINGS.current_week, hw = highlightWeek();
   const committed = ORDERS[sku.id] || EMPTY53;
-  const proposed = proposedArr0;
-  const rowOpen = `<tr data-skurow="${esc(sku.id)}"${open ? '' : ' class="acc-hide"'}>`;
+  const proposed = (PROPOSED && PROPOSED.get(sku.id)) || EMPTY53;
+  const rowOpen = `<tr class="nrow" data-skurow="${esc(sku.id)}">`;
+  let h = '';
   for (const def of ROWDEFS) {
     if (!visible.has(def.key)) continue;
     const src = def.key === 'orders' ? committed : def.key === 'proposed' ? proposed : r[def.key];
@@ -1734,6 +1884,170 @@ function skuRowsHtml(sku, idx) {
     }
   }
   return h;
+}
+function skuBodyHtml(sku, idx, r) {
+  r = r || computeSku(sku, combinedOrder(sku.id));
+  return skuVizRowsHtml(sku, r) + (SKU_NUMS.has(sku.id) ? skuNumRowsHtml(sku, r, idx) : '')
+    + `<tr class="pspacer" data-skurow="${esc(sku.id)}"><td colspan="${WEEKS + 2}"></td></tr>`;
+}
+function skuLazyHtml(sku) {
+  const h = 118 + (SKU_NUMS.has(sku.id) ? visible.size * 24 : 0) + 10;
+  return `<tr class="plazy" data-skurow="${esc(sku.id)}" data-lazy="${esc(sku.id)}"><td colspan="${WEEKS + 2}" style="height:${h}px"></td></tr>`;
+}
+// draw the placeholder bodies as they scroll near the screen
+function fillLazyPanels() {
+  if (PANEL_OBS) { PANEL_OBS.disconnect(); PANEL_OBS = null; }
+  const wrap = document.querySelector('#main .gridwrap');
+  if (!wrap) return;
+  const rows = wrap.querySelectorAll('tr.plazy');
+  if (!rows.length) return;
+  PANEL_OBS = new IntersectionObserver(ents => {
+    for (const en of ents) {
+      if (!en.isIntersecting) continue;
+      const tr = en.target, sku = skuById.get(tr.dataset.lazy);
+      PANEL_OBS.unobserve(tr);
+      if (!sku || !tr.parentNode) continue;
+      insertSkuRows(tr, skuBodyHtml(sku, PANEL_IDX.get(sku.id) || 0));
+      tr.remove();
+    }
+  }, { root: wrap, rootMargin: '800px 0px' });
+  rows.forEach(r => PANEL_OBS.observe(r));
+}
+// insert row HTML after `anchor` and wire any order inputs in it
+function insertSkuRows(anchor, html) {
+  const tmp = document.createElement('tbody');
+  tmp.innerHTML = html;
+  const rows = [...tmp.children];
+  anchor.after(...rows);
+  for (const tr of rows) bindOrderInputs(tr);
+  return rows;
+}
+
+/* ---- the product card ---- */
+function skuStatsHtml(sku, r) {
+  const cur = SETTINGS.current_week, ci = Math.max(0, Math.min(WEEKS - 1, cur - 1));
+  const stat = (l, v, sub, tip, cls) => `<div class="st${cls ? ' ' + cls : ''}"${tip ? ` title="${esc(tip)}"` : ''}><div class="l">${l}</div><div class="v">${v}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
+  // mini closing-stock line for the year, with a tick at the current week
+  const pts = stockLineSeries(r), top = stockLineTop(pts);
+  const yy = v => (2 + (top - v) / top * 24).toFixed(1);
+  const xy = pts.map((v, i) => `${(i / (pts.length - 1) * 100).toFixed(1)},${yy(v)}`).join(' ');
+  const outI = skuRunsOut(r);
+  const cx = (ci / (WEEKS - 1) * 100).toFixed(1);
+  const mini = `<svg class="mini-st${outI >= 0 ? ' neg' : ''}" viewBox="0 0 100 28" preserveAspectRatio="none"><title>${STOCK_LINE === 'units' ? 'Closing stock' : 'Weeks cover'} across ${YEAR}</title><polygon points="0,26 ${xy} 100,26"/><polyline points="${xy}"/>${highlightWeek() ? `<line x1="${cx}" x2="${cx}" y1="0" y2="28"/>` : ''}</svg>`;
+  // on order + next arrival from the product's POs
+  const ls = poLinesFor(sku.code).filter(l => l.week >= cur).sort((a, b) => a.week - b.week || (a.date < b.date ? -1 : 1));
+  const nPo = new Set(ls.map(l => l.po)).size, nBk = new Set(ls.filter(l => l.booked).map(l => l.po)).size;
+  const osp = sku.os_purchases;
+  const onOrder = stat('On order', osp != null ? fmtK1(osp) : '—',
+    nPo ? `${nPo} PO${nPo > 1 ? 's' : ''} · ${nBk} booked` : (osp > 0 && poDataReady() ? '<span class="warn">no PO</span>' : ''),
+    `On purchase (Buying Report): ${osp != null ? fmtU(osp) : '—'}` + (ls.length ? '\n' + ls.map(poLineTxt).join('\n') : ''));
+  const com = combinedOrder(sku.id);
+  let next = null;
+  if (ls.length) next = ls[0];
+  let nextStat;
+  if (next) {
+    nextStat = stat('Next arrival', isoShort(next.date), `<span class="${next.booked ? 'bk' : 'ub'}">${next.booked ? 'booked' : 'PO due'}</span> · W${next.week}`,
+      poLineTxt(next) + (ls.length > 1 ? `\n…then ${ls.length - 1} more PO line(s)` : ''), 'next');
+  } else {
+    let w = -1; for (let i = ci; i < WEEKS; i++) if (com[i] > 0.5) { w = i; break; }
+    nextStat = w >= 0 ? stat('Next arrival', `W${w + 1}`, '<span class="no">no PO</span>', `${fmtU(com[w])} units committed / proposed for w/c ${weekDate(w + 1)} with no PO behind it`, 'next')
+      : stat('Next arrival', '<span class="ok">—</span>', '', `Nothing due in to the end of ${YEAR}`, 'next');
+  }
+  const runs = outI < 0 ? stat('Runs out', '<span class="ok">—</span>', '', `Doesn't run out before the end of ${YEAR}`)
+    : stat('Runs out', `<span class="bad">${outI === ci ? 'Now' : 'W' + (outI + 1)}</span>`, outI === ci ? '' : esc(weekDate(outI + 1)), `Closing stock first hits zero with demand still there in w/c ${weekDate(outI + 1)}`);
+  // YTD to the last traded week: actual sales £ vs the forecast £
+  const aw = cur - 1;
+  let ytd = '';
+  if (aw >= 1) {
+    const actual = r.value.slice(0, aw).reduce((a, b) => a + b, 0);
+    const fcast = r.forecast.slice(0, aw).reduce((a, b) => a + b, 0) * (sku.asp || 0);
+    const vv = actual - fcast, pct = fcast ? vv / fcast * 100 : 0;
+    ytd = stat(`YTD vs ${budgetActive() ? 'budget' : 'fcst'}`, fcast ? `<span class="${vv >= 0 ? 'c-up' : 'c-down'}">${vv >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(0)}%</span>` : '—',
+      `${fmtGBPk(actual)} actual`, `To W${aw}: actual ${fmtGBP(actual)} · ${fcWord().toLowerCase()} ${fmtGBP(fcast)} · variance ${vv >= 0 ? '+' : '−'}${fmtGBP(Math.abs(vv))}`);
+  }
+  return `<div class="pc-right">${mini}`
+    + stat('Stock now', fmtK1(sku.stock_now), '', `${fmtU(sku.stock_now)} units`)
+    + onOrder + nextStat + runs + ytd
+    + `<div class="st cover" title="Weeks cover now (W${ci + 1}) · ${wksTxt(r.cover[ci])} wks"><div class="l">Cover</div>${coverPillHtml(r.cover[ci], true)}</div></div>`;
+}
+function skuRowsHtml(sku, idx, openRank = 0) {
+  const r = computeSku(sku, combinedOrder(sku.id));   // projection includes proposed rebuys
+  PANEL_IDX.set(sku.id, idx);
+  const open = accForceOpen || openSkus.has(sku.id);
+  const inf = [sku.category, sku.cbm ? sku.cbm.toFixed(3) + ' cbm' : null].filter(Boolean).join(' · ');
+  const propUnits = ((PROPOSED && PROPOSED.get(sku.id)) || EMPTY53).reduce((a, b) => a + b, 0);
+  const imgSrc = skuImgSrc(sku);
+  const img = imgSrc ? `<img class="acc-hit" src="${esc(imgSrc)}" loading="lazy" onerror="this.remove()" title="Click to expand / collapse this product">` : '';
+  const headCls = (sku.status === 'Not Live' ? 'skuhead notlive' : 'skuhead') + (aspSrc(sku) === 'orig' ? ' asp-stale' : '') + (open ? ' acc-open' : '');
+  const tags = skuTags(sku).filter(id => TAG_DEF[id].chip !== false).map(id => {
+    const d = TAG_DEF[id];
+    return `<span class="tag-chip tg-${d.sev}" title="${esc(d.desc)} · search “${esc(d.term)}”">${esc(d.label)}</span>`;
+  }).join('');
+  const h = `<tr class="${headCls}" data-acc="${esc(sku.id)}" data-idx="${idx}"><td colspan="${WEEKS + 2}"><div class="skuhead-inner pcard">`
+    + `<div class="pc-left"><span class="acc-car" title="Click to expand / collapse this product">▶</span>${img}<div class="pc-body">`
+    +   `<div class="pc-title"><span class="code acc-hit" title="Click to expand / collapse this product">${esc(sku.code)}</span><span class="nm acc-hit" title="${esc(sku.name || '')} — click to expand / collapse this product">${esc(sku.name || '')}</span>`
+    +     `<button class="sku-explain" data-sku="${esc(sku.id)}" title="Explain this forecast">&#9432;</button><button class="sku-details" data-sku="${esc(sku.id)}" title="Product details — edit every stored value (supplier, season, costs, packing, weekly forecast)">Details</button><span class="inf">${esc(inf)}</span></div>`
+    +   `<div class="pc-meta">${statusBadge(sku.status)}${npdBadge(sku)}${tags}${propUnits > 0.5 ? `<span class="skh-prop" title="This product has uncommitted proposed rebuy stock">● rebuy ${fmtU(propUnits)}</span>` : ''}</div>`
+    +   `<div class="pc-meta pc-chips">${aspChip(sku)}${wkAspChip(sku)}${fobChip(sku)}${landedChip(sku)}${cbmChip(sku)}${estLandedChip(sku)}${chanChip(sku)}</div>`
+    + `</div></div>${skuStatsHtml(sku, r)}</div></td></tr>`;
+  if (!open) return h;
+  return h + (openRank < PANEL_EAGER ? skuBodyHtml(sku, idx, r) : skuLazyHtml(sku));
+}
+// After an edit: redraw this product's card stats and chart rows (the number rows are
+// refreshed cell by cell in refreshSkuCells, so an input being typed in is never replaced).
+function refreshSkuPanel(id) {
+  const sku = skuById.get(id); if (!sku) return;
+  const r = computeSku(sku, combinedOrder(id)), sel = CSS.escape(id);
+  const head = document.querySelector(`.grid tr.skuhead[data-acc="${sel}"]`);
+  if (head) {
+    const pr = head.querySelector('.pc-right');
+    if (pr) pr.outerHTML = skuStatsHtml(sku, r);
+    const meta = head.querySelector('.pc-meta'), pu = ((PROPOSED && PROPOSED.get(id)) || EMPTY53).reduce((a, b) => a + b, 0);
+    if (meta) {
+      let pp = meta.querySelector('.skh-prop');
+      if (pu > 0.5) { if (!pp) { meta.insertAdjacentHTML('beforeend', '<span class="skh-prop" title="This product has uncommitted proposed rebuy stock"></span>'); pp = meta.querySelector('.skh-prop'); } pp.textContent = `● rebuy ${fmtU(pu)}`; }
+      else if (pp) pp.remove();
+    }
+  }
+  const old = [...document.querySelectorAll(`.grid tr.vrow[data-vz="${sel}"]`)];
+  if (old.length) {
+    const tmp = document.createElement('tbody');
+    tmp.innerHTML = skuVizRowsHtml(sku, r);
+    old[0].before(...tmp.children);
+    old.forEach(o => o.remove());
+  }
+}
+// open / close one product in place (no full re-render, so the grid keeps its scroll position)
+function setSkuOpen(id, nowOpen) {
+  const head = document.querySelector(`.grid tr.skuhead[data-acc="${CSS.escape(id)}"]`);
+  if (!head) return;
+  head.classList.toggle('acc-open', nowOpen);
+  if (nowOpen) openSkus.add(id); else openSkus.delete(id);
+  savePref('tp_openSkus', [...openSkus]);
+  document.querySelectorAll(`.grid tr[data-skurow="${CSS.escape(id)}"]`).forEach(tr => tr.remove());
+  const sku = skuById.get(id);
+  if (nowOpen && sku) insertSkuRows(head, skuBodyHtml(sku, +head.dataset.idx || 0));
+}
+// show / hide one product's number rows in place
+function setSkuNums(id, on) {
+  if (on) SKU_NUMS.add(id); else SKU_NUMS.delete(id);
+  saveSkuNums();
+  const sel = CSS.escape(id);
+  document.querySelectorAll(`.grid tr.nrow[data-skurow="${sel}"]`).forEach(tr => tr.remove());
+  const sku = skuById.get(id), vr = [...document.querySelectorAll(`.grid tr.vrow[data-vz="${sel}"]`)];
+  const btn = vr.length && vr[0].querySelector('.vz-nums');
+  if (btn) {
+    btn.classList.toggle('on', on); btn.textContent = on ? 'Hide numbers' : 'Show numbers';
+    btn.title = `${on ? 'Hide' : 'Show'} this product's weekly figures — committed orders and rebuys are edited there`;
+  }
+  if (on && sku && vr.length) {
+    const head = document.querySelector(`.grid tr.skuhead[data-acc="${sel}"]`);
+    insertSkuRows(vr[vr.length - 1], skuNumRowsHtml(sku, computeSku(sku, combinedOrder(id)), +(head && head.dataset.idx) || 0));
+  }
+}
+// ids of every product on the Plan grid (open or shut)
+function planSkuIdsOnScreen() {
+  return [...document.querySelectorAll('.grid tbody tr.skuhead[data-acc]')].map(tr => tr.dataset.acc);
 }
 
 // The Buying Report free-stock reading recorded for a given week, or null.
@@ -2212,7 +2526,7 @@ function refreshPropWeekHeaders() {
   const ths = document.querySelectorAll('.grid thead th');
   if (!ths.length || !PROPOSED) return;
   const ids = new Set();
-  document.querySelectorAll('.grid tbody input[data-layer="proposed"]').forEach(inp => ids.add(inp.dataset.sku));
+  planSkuIdsOnScreen().forEach(id => ids.add(id));
   const set = new Set();
   for (const id of ids) {
     const arr = PROPOSED.get(id);
@@ -2378,7 +2692,7 @@ function renderPlan() {
   const statusDD = `<details class="dd" id="dd-status"><summary>Status: <b>${sfOpts[statusFilter] || sfOpts.all}</b> ▾</summary><div class="dd-pop">`
     + Object.keys(sfOpts).map(k => `<label><input type="radio" name="dd-sf" class="sfbtn" data-sf="${k}"${statusFilter === k ? ' checked' : ''}> ${sfOpts[k]}</label>`).join('')
     + `</div></details>`;
-  const rowsDD = `<details class="dd" id="dd-rows"><summary>Rows: <b>${visible.size} of ${ROWDEFS.length}</b> ▾</summary><div class="dd-pop">`
+  const rowsDD = `<details class="dd" id="dd-rows"><summary title="Which weekly figures show under Show numbers">Number rows: <b>${visible.size} of ${ROWDEFS.length}</b> ▾</summary><div class="dd-pop">`
     + `<label class="dd-all"><input type="checkbox" class="chip" data-row="__all__"${allOn ? ' checked' : ''}> <b>All rows</b></label><hr>`
     + ROWDEFS.map(d => `<label><input type="checkbox" class="chip" data-row="${d.key}"${visible.has(d.key) ? ' checked' : ''}> ${d.label}</label>`).join('')
     + `</div></details>`;
@@ -2396,7 +2710,9 @@ function renderPlan() {
   const supProd = M.skus.filter(s => s.supplier === sup.name && PROPOSED.get(s.id) && PROPOSED.get(s.id).some(v => v)).length;
   const scopeProd = rebuyScope === 'sup' ? supProd : gt.skuCount;
   let body = '';
-  skus.forEach((k, i) => body += skuRowsHtml(k, i));
+  PANEL_IDX = new Map();
+  { let nOpen = 0;   // only the first PANEL_EAGER OPEN products are drawn up front
+    skus.forEach((k, i) => { const o = accForceOpen || openSkus.has(k.id); body += skuRowsHtml(k, i, o ? nOpen++ : 0); }); }
   if (!skus.length) {
     const why = term
       ? (tagTermId(term) ? `products tagged “${esc(TAG_DEF[tagTermId(term)].label)}”` : `products matching “${esc(searchTerm)}”`)
@@ -2426,6 +2742,8 @@ function renderPlan() {
   }
   const forecastDD = `<details class="dd fc-dd fc-${mode}${budgetActive() ? ' fc-overridden' : ''}" id="dd-forecast"><summary title="How the ${YEAR} Sales Forecast is built — click for details">${fcLabel} ▾</summary><div class="dd-pop fc-pop">${fcBody}</div></details>`;
   const allOpen = skus.length > 0 && skus.every(k => accForceOpen || openSkus.has(k.id));
+  const openIds = skus.filter(k => accForceOpen || openSkus.has(k.id)).map(k => k.id);
+  const numsAll = openIds.length > 0 && openIds.every(id => SKU_NUMS.has(id));
   const rebuyDD = `<details class="dd" id="dd-rebuy"><summary>⟳ Rebuy: <b>${rbMode === 'full' ? `Full ${CC}` : 'Partial'}</b> · ${rebuyScope === 'sup' ? 'supplier' : 'year'} ▾</summary><div class="dd-pop">`
     + `<div class="dd-sec">Container basket</div>`
     + `<label><input type="radio" name="dd-rm" class="rb-mode" data-mode="full"${rbMode === 'full' ? ' checked' : ''}> Full ${CC} CBM</label>`
@@ -2451,6 +2769,8 @@ function renderPlan() {
         ${rowsDD}
         ${rebuyDD}
         <button id="btn-acc-all" class="tbtn" title="${allOpen ? 'Collapse every product to its summary strip' : 'Expand every product to its full weekly grid'}">${allOpen ? '⌃ Collapse all' : '⌄ Expand all'}</button>
+        <span class="seg" id="seg-stockline" title="What the height of each product's stock line shows — its colour is always weeks cover"><span class="seg-l">Stock line</span>${[['cover', 'Cover'], ['units', 'Units']].map(([k, l]) => `<button type="button" class="slbtn${STOCK_LINE === k ? ' on' : ''}" data-sl="${k}" title="${k === 'cover' ? `Weeks cover, same 0–${COVER_CAP} week scale for every product` : "Closing units, each product's own scale"}">${l}</button>`).join('')}</span>
+        <button id="btn-nums-all" class="tbtn" title="Show or hide the weekly number rows (committed orders, proposed rebuy, forecast… — pick which in Number rows) for every open product">${numsAll ? '# Hide numbers' : '# Show numbers'}</button>
         <button id="btn-summaries" class="tbtn" title="Show or hide the whole-plan totals and the supplier cards above the grid, to give the products more room (remembered)">${SUMMARIES_HIDDEN ? '▾ Summaries' : '▴ Summaries'}</button>
         ${LY_CACHE ? `<label class="ghost-toggle" title="Overlay each supplier card with a faint dashed ${LY_CACHE.year} trend line"><input type="checkbox" id="ghost-chk"${GHOST_ON ? ' checked' : ''}><span>${LY_CACHE.year} trend</span></label>` : ''}
         <span class="spacer"></span>
@@ -2502,13 +2822,25 @@ function renderPlan() {
   // the rest of the banner (chips, stats, YTD) is inert so nothing mis-clicks
   main.querySelectorAll('tr.skuhead[data-acc]').forEach(hr => hr.addEventListener('click', e => {
     if (!e.target.closest('.acc-hit, .acc-car')) return;
-    const id = hr.dataset.acc;
-    const nowOpen = !hr.classList.contains('acc-open');
-    hr.classList.toggle('acc-open', nowOpen);
-    if (nowOpen) openSkus.add(id); else openSkus.delete(id);
-    savePref('tp_openSkus', [...openSkus]);
-    main.querySelectorAll(`tr[data-skurow="${CSS.escape(id)}"]`).forEach(rr => rr.classList.toggle('acc-hide', !nowOpen));
+    setSkuOpen(hr.dataset.acc, !hr.classList.contains('acc-open'));
   }));
+  // per-product "Show numbers" (the button is redrawn with the chart rows, so delegate)
+  main.querySelector('.gridwrap').addEventListener('click', e => {
+    const b = e.target.closest('.vz-nums');
+    if (b) setSkuNums(b.dataset.nums, !SKU_NUMS.has(b.dataset.nums));
+  });
+  main.querySelectorAll('.slbtn').forEach(b => b.addEventListener('click', () => {
+    if (STOCK_LINE === b.dataset.sl) return;
+    STOCK_LINE = b.dataset.sl; savePref('tp_stockLine', STOCK_LINE);
+    main.querySelectorAll('.slbtn').forEach(x => x.classList.toggle('on', x.dataset.sl === STOCK_LINE));
+    planSkuIdsOnScreen().forEach(id => refreshSkuPanel(id));   // redraw in place (keeps the scroll position)
+  }));
+  document.getElementById('btn-nums-all').addEventListener('click', () => {
+    const shown = skus.filter(k => accForceOpen || openSkus.has(k.id)).map(k => k.id);
+    const all = shown.length && shown.every(id => SKU_NUMS.has(id));
+    shown.forEach(id => all ? SKU_NUMS.delete(id) : SKU_NUMS.add(id));
+    saveSkuNums(); renderPlan();
+  });
   document.getElementById('btn-summaries').addEventListener('click', e => {
     SUMMARIES_HIDDEN = !SUMMARIES_HIDDEN; savePref('tp_hide_summaries', SUMMARIES_HIDDEN);
     document.documentElement.classList.toggle('hide-summaries', SUMMARIES_HIDDEN);
@@ -2565,6 +2897,7 @@ function renderPlan() {
   main.querySelectorAll('.cbm-chip').forEach(b => b.addEventListener('click', () => openCartonDialog(b.dataset.cbmSku)));
   main.querySelectorAll('.chan-chip').forEach(b => b.addEventListener('click', () => openChannelDialog(b.dataset.chanSku)));
   bindOrderInputs(main);
+  fillLazyPanels();
   const cw = main.querySelector('thead th.curwk');
   if (cw) cw.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
@@ -2660,6 +2993,7 @@ function refreshSkuCells(id) {
     if (k === 'ly' && lyIsForecast(w)) td.classList.add('ly-fc');
     if (Math.abs(v) < .5 && k !== 'cover') td.classList.add('zero');
   });
+  refreshSkuPanel(id);
 }
 function updateSidebarKpi(supName) {           // refresh one supplier's stocked-in % chip
   const t = AGG.bySup.get(supName); if (!t) return;
@@ -3442,6 +3776,13 @@ function whShareYearRec(skus) {
 }
 // Another year, computed in a sandbox exactly as computeLyAgg does (globals restored after).
 async function whShareOtherYear(year) {
+  // committed orders only — the Warehouse page reads RES, which leaves proposed rebuys out
+  return withYearLoaded(year, () => whShareYearRec(whShareSkus(sku => computeSku(sku).stock)));
+}
+// Load another plan year into the globals just long enough to run fn() (the same set-up
+// loadYear does: settings defaults, live week, modelled forecasts, proposed rebuys), then
+// put the open year back exactly as it was. Returns fn()'s result, or null on failure.
+async function withYearLoaded(year, fn) {
   let data;
   try { data = await (await fetch('/api/data?year=' + encodeURIComponent(year))).json(); } catch { return null; }
   if (!data || data.error || !data.master) return null;
@@ -3465,8 +3806,7 @@ async function whShareOtherYear(year) {
     for (const s of M.suppliers) supByName.set(s.name, s);
     restoreProposed(data.proposed || {});
     buildModeledForecasts();
-    // committed orders only — the Warehouse page reads RES, which leaves proposed rebuys out
-    return whShareYearRec(whShareSkus(sku => computeSku(sku).stock));
+    return fn();
   } catch (e) { console.error(e); return null; }
   finally {
     YEAR = snap.YEAR; M = snap.M; ORDERS = snap.ORDERS; SETTINGS = snap.SETTINGS; MODELED = snap.MODELED;
@@ -6433,6 +6773,68 @@ async function exportCartons() {
     status.textContent = `Exported carton data (${rows.length} products)`;
   } catch (e) { status.textContent = 'Export failed!'; alert('Carton export failed: ' + e.message); }
 }
+/* ---- Marketing export (Plan header "Marketing xlsx") ----
+   Everything a colleague needs to drop the plan into their own (Excel) marketing plan, for
+   this year and every later plan year: one row per product per year (attributes, prices,
+   stock, next arrival) and one row per product per week (forecast or budget units, actual,
+   LY, sales £, arrivals, closing stock, cover). Each year is computed exactly as the Plan
+   shows it (withYearLoaded for the years not open), then the server builds the workbook.
+   Sent as arrays per product to keep the request small; the server writes the long rows. */
+function mktYearRec() {
+  const cur = SETTINGS.current_week, bnd = ((M && +M.data_week) || cur) - 1, bud = budgetActive();
+  const r1 = v => Math.round(v || 0), r2 = v => Math.round((v || 0) * 100) / 100;
+  const products = M.skus.map(sku => {
+    const com = ORDERS[sku.id] || EMPTY53, prop = (PROPOSED && PROPOSED.get(sku.id)) || EMPTY53;
+    const r = computeSku(sku, combinedOrder(sku.id));          // the Plan's view: committed + proposed rebuys
+    const rc = computeSku(sku);                                // committed orders only
+    const ls = poLinesFor(sku.code).filter(l => l.week >= cur).sort((a, b) => a.week - b.week || (a.date < b.date ? -1 : 1));
+    const nx = ls[0] || null, ci = Math.max(0, Math.min(WEEKS - 1, cur - 1));
+    return {
+      code: sku.code, name: sku.name || '', supplier: sku.supplier || '', category: sku.category || '',
+      season: sku.season || '', status: sku.status || '', npd: isNpd(sku), buyer: sku.buyer || '',
+      asp: r2(sku.asp), fob: r2(sku.fob), landed: r2(sku.landed), pack: sku.pack_size || null, cbm: sku.cbm || null,
+      stockNow: r1(sku.stock_now), onOrder: sku.os_purchases != null ? r1(sku.os_purchases) : null,
+      nPo: new Set(ls.map(l => l.po)).size,
+      next: nx ? { date: nx.date || '', week: nx.week, basis: nx.booked ? 'Booked' : 'PO due', po: nx.po, qty: r1(nx.qty) } : null,
+      coverNow: r2(r.cover[ci]),
+      fc: r.forecast.map(r1), act: (r.actual || EMPTY53).map((v, w) => w < bnd ? r1(v) : null),
+      ly: (r.ly || EMPTY53).map(r1), sold: r.sold.map(r1), value: r.value.map(r2),
+      com: Array.from({ length: WEEKS }, (_, w) => r1(com[w])), prop: Array.from({ length: WEEKS }, (_, w) => r1(prop[w])),
+      stock: r.stock.map(r1), stockCom: rc.stock.map(r1), cover: r.cover.map(v => Math.round(v * 10) / 10),
+    };
+  });
+  const lyFc = Array.from({ length: WEEKS }, (_, w) => lyIsForecast(w));
+  const b = bud && budgetMap();
+  return { year: YEAR, week1: M.week1_start, currentWeek: cur, dataWeeks: bnd, lyFc,
+           basis: bud ? `Budget units (W${b.first}–W${b.last}; plan forecast outside those weeks)` : 'Plan forecast',
+           products };
+}
+async function exportMarketing() {
+  const btn = document.getElementById('btn-export-mkt'), status = document.getElementById('save-status');
+  if (saveTimer) await saveNow();
+  const years = YEARS.filter(y => +y >= new Date().getFullYear());   // this calendar year and every later plan year
+  if (btn) btn.disabled = true;
+  try {
+    const out = [];
+    for (const y of years) {
+      if (status) status.textContent = `Marketing export: working out ${y}…`;
+      const rec = y === YEAR ? mktYearRec() : await withYearLoaded(y, mktYearRec);
+      if (rec) out.push(rec); else throw new Error(`couldn't work out ${y}`);
+    }
+    if (status) status.textContent = 'Marketing export: building the workbook…';
+    const r = await fetch('/api/export-marketing', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ years: out, openYear: YEAR, budgetOn: budgetActive() }) });
+    if (!r.ok) throw new Error('server ' + r.status);
+    const blob = await r.blob();
+    const d = new Date(), dd = `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getFullYear()).slice(2)}`;
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = `Tradeplan Marketing Export ${years[0]}${years.length > 1 ? '-' + years[years.length - 1] : ''} ${dd}.xlsx`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    if (status) status.textContent = `Marketing export ready (${(blob.size / 1048576).toFixed(1)} MB)`;
+  } catch (e) { if (status) status.textContent = 'Export failed!'; alert('Marketing export failed: ' + e.message); }
+  finally { if (btn) btn.disabled = false; }
+}
 async function exportStock() {
   const rows = M.skus.map(sku => ({ code: sku.code, status: sku.status || '',
     stock: (RES.get(sku.id) || {}).stock || [] }));
@@ -8918,6 +9320,7 @@ async function init() {
   document.getElementById('btn-export').addEventListener('click', exportCsv);
   document.getElementById('btn-export-forecast').addEventListener('click', openForecastExportDialog);
   document.getElementById('btn-export-stock').addEventListener('click', exportStock);
+  document.getElementById('btn-export-mkt').addEventListener('click', exportMarketing);
   document.getElementById('btn-recalc-storage').addEventListener('click', recalcStorageFromCartons);
   document.getElementById('fcexp-go').addEventListener('click', () => {
     const mode = (document.querySelector('input[name="fcexp-mode"]:checked') || {}).value || 'demand';
